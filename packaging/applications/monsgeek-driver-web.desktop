@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=monsgeek-driver Webapp MonsGeek
+GenericName=Keyboard configuration UI
+Comment=Webapp ufficiale MonsGeek offline (monsgeek-driver): profili, keymap, profondità, luci
+# Adatta il percorso alla tua installazione (i .desktop non espandono ~;
+# si passa da /bin/sh per far espandere $HOME).
+Exec=/bin/sh -c "exec $HOME/Scrivania/monsgeek-driver/scripts/apri-webapp.sh"
+Icon=only-dich
+Categories=Utility;
+Keywords=monsgeek;akko;webapp;driver;tastiera;keyboard;rgb;luci;profili;keymap;
+Terminal=false
+StartupNotify=true

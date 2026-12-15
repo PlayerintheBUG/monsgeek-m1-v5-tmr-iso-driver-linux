@@ -1,0 +1,24 @@
+# monsgeek-driver — driver gRPC-Web per la webapp ufficiale MonsGeek offline.
+# Installazione (utente, no root). ⚠ Adatta ExecStart al tuo percorso di installazione (%h = home):
+#   mkdir -p ~/.config/systemd/user
+#   cp packaging/systemd/monsgeek-driver-*.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now monsgeek-driver-webapp.service
+# (monsgeek-driver-webapp tira su anche monsgeek-driver-web come dipendenza)
+#
+# Per i log: journalctl --user -u monsgeek-driver-web -f
+[Unit]
+Description=monsgeek-driver — driver gRPC-Web per webapp MonsGeek ufficiale (38ee:0040)
+Documentation=file://%h/Scrivania/monsgeek-driver/WEBDRIVER-PLAN.md
+
+# La discovery interna monitora l'hotplug: nessun bisogno di riavvii su
+# disconnect/reconnect USB; Restart copre solo i crash del processo
+# (Restart= vale solo in [Service]: in [Unit] veniva ignorato).
+[Service]
+Restart=on-failure
+RestartSec=2
+ExecStart=%h/Scrivania/monsgeek-driver/target/release/m1c-web
+# ⚠ m1c-gui apre lo stesso hidraw vendor: chiudi la GUI per risultati affidabili.
+
+[Install]
+WantedBy=default.target

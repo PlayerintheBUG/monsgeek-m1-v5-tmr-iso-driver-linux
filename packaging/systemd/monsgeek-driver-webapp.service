@@ -1,0 +1,16 @@
+# monsgeek-driver — webapp ufficiale MonsGeek dumpata, servita offline su 8088.
+# ⚠ Percorsi machine-specific (%h = home): adatta ExecStart/WorkingDirectory alla tua installazione.
+# Installa solo-dich-web.service insieme a questo (vedi il suo header).
+[Unit]
+Description=monsgeek-driver — webapp MonsGeek ufficiale offline (http://127.0.0.1:8088)
+Requires=monsgeek-driver-web.service
+After=monsgeek-driver-web.service
+
+[Service]
+Restart=on-failure
+RestartSec=2
+WorkingDirectory=%h/monsgeek-tool/monsgeek-webapp-portable
+ExecStart=/usr/bin/python3 serve.py
+
+[Install]
+WantedBy=default.target

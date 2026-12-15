@@ -1,0 +1,119 @@
+// driver.DriverGrpc (porta 3814): superficie gRPC-Web che la webapp si aspetta
+// dal driver locale. Contiene solo i metodi implementati da m1c-web; i numeri
+// di campo e i nomi sono quelli del formato sul filo (necessari
+// all'interoperabilita'), i commenti sono nostri. Gli altri metodi che la
+// webapp potrebbe chiamare ricevono UNIMPLEMENTED da tonic.
+
+syntax = "proto3";
+
+package driver;
+
+service DriverGrpc {
+    // Elenco dispositivi: snapshot iniziale, poi aggiunte/rimozioni.
+    rpc watchDevList(Empty) returns (stream DeviceList);
+
+    // Feature report da 64 byte con calcolo del checksum lato driver.
+    rpc sendMsg(SendMsg) returns (ResSend);
+    rpc readMsg(ReadMsg) returns (ResRead);
+
+    rpc getVersion(Empty) returns (Version);
+}
+
+message Empty {}
+
+// Dove sta il checksum nel frame da inviare.
+enum CheckSumType {
+    Bit7 = 0;   // byte 7: 255 - (somma dei byte 0..6 & 0xFF)
+    Bit8 = 1;   // byte 8: 255 - (somma dei byte 0..7 & 0xFF)
+    None = 2;   // nessun checksum
+}
+
+enum DangleDevType {
+    DangleDevTypeNone = 0;
+    Keyboard = 1;
+    Mouse = 2;
+}
+
+enum DeviceType {
+    YZWKeyboard = 0;
+    YZWBoot = 1;
+    YZWVender = 2;
+}
+
+enum DeviceListChangeType {
+    Init = 0;
+    Add = 1;
+    Remove = 2;
+    Change = 3;
+}
+
+message SendMsg {
+    string devicePath = 1;
+    bytes msg = 2;
+    CheckSumType checkSumType = 3;
+    DangleDevType dangleDevType = 4;
+}
+
+message ReadMsg {
+    string devicePath = 1;
+}
+
+message ResSend {
+    string err = 1;     // vuoto = ok
+}
+
+message ResRead {
+    string err = 1;     // vuoto = ok
+    bytes msg = 2;
+}
+
+message Device {
+    DeviceType devType = 1;
+    bool is24 = 2;
+    string path = 3;
+    int32 id = 4;
+    uint32 battery = 5;
+    bool isOnline = 6;
+    uint32 vid = 7;
+    uint32 pid = 8;
+}
+
+message Status24 {
+    uint32 battery = 1;
+    bool is_online = 2;
+}
+
+message DangleStatus {
+    oneof dangleDev {
+        Empty empty = 1;
+        Status24 status = 2;
+    }
+}
+
+message DangleCommon {
+    DangleStatus keyboard = 1;
+    DangleStatus mouse = 2;
+    string path = 3;
+    // il campo 4 non e' usato
+    uint32 keyboard_id = 5;
+    uint32 mouse_id = 6;
+    uint32 vid = 7;
+    uint32 pid = 8;
+}
+
+message DJDev {
+    oneof oneofDev {
+        Device dev = 1;
+        DangleCommon dangleCommonDev = 2;
+    }
+}
+
+message DeviceList {
+    repeated DJDev devList = 1;
+    DeviceListChangeType type = 2;
+}
+
+message Version {
+    string baseVersion = 1;
+    string timeStamp = 2;
+}

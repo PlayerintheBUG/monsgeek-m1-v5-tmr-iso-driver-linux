@@ -1,0 +1,169 @@
+// hid.HidService (porta 3838): discovery dei dispositivi hidraw e I/O grezzo
+// (feature report, report di input) per la webapp. Nomi e numeri di campo
+// sono quelli del formato sul filo (interoperabilita'); i commenti sono
+// nostri.
+
+syntax = "proto3";
+
+package hid;
+
+service HidService {
+  rpc StartDeviceMonitoring(StartDeviceMonitoringRequest) returns (stream MonitoringResponse);
+  rpc Write(WriteRequest) returns (Empty);
+  rpc GetFeatureReport(FeatureReportRequest) returns (FeatureReportResponse);
+  rpc SendFeatureReport(FeatureReportRequest) returns (Empty);
+  rpc ListenToReports(ListenToReportsRequest) returns (stream InputReport);
+  rpc ListenManyReports(ListenManyReportsRequest) returns (stream InputReportWithPath);
+  rpc LockDevice(LockDeviceRequest) returns (LockDeviceResponse);
+  rpc UnlockDevice(UnlockDeviceRequest) returns (UnlockDeviceResponse);
+  rpc GetVersion(Empty) returns (VersionResponse);
+  rpc Shutdown(ShutdownRequest) returns (ShutdownResponse);
+  rpc KillProcessOnPort(KillProcessOnPortRequest) returns (KillProcessOnPortResponse);
+}
+
+message Empty {}
+
+message VersionResponse {
+  string base_version = 1;
+  string git_hash = 2;
+  string full_version = 3;
+}
+
+message DeviceFilter {
+  optional uint32 vendor_id = 1;
+  optional uint32 product_id = 2;
+  optional uint32 usage_page = 3;
+  optional uint32 usage = 4;
+  optional int32 interface_number = 5;
+}
+
+message StartDeviceMonitoringRequest {
+  repeated DeviceFilter filters = 1;
+}
+
+message ClientInfo {
+  uint64 client_id = 1;
+  string session_id = 2;
+}
+
+message HidDevice {
+  string path = 1;
+  uint32 vendor_id = 2;
+  uint32 product_id = 3;
+  optional string product_string = 4;
+  optional string manufacturer_string = 5;
+  optional int32 interface_number = 6;
+  uint32 usage_page = 7;
+  uint32 usage = 8;
+  uint64 locked_by_client_id = 9;
+  uint32 release_number = 10;
+  optional string serial_number = 11;
+}
+
+message DeviceEvent {
+  enum EventType {
+    UNKNOWN = 0;
+    CONNECT = 1;
+    DISCONNECT = 2;
+    LOCKED = 3;
+    UNLOCKED = 4;
+  }
+  EventType event_type = 1;
+  HidDevice device = 2;
+}
+
+message DeviceEventList {
+  repeated DeviceEvent events = 1;
+}
+
+message MonitoringResponse {
+  oneof response {
+    ClientInfo client_info = 1;
+    DeviceEventList device_event_list = 2;
+  }
+}
+
+message WriteRequest {
+  string path = 1;
+  bytes data = 2;
+  bool exclusive = 3;
+  string session_id = 4;
+}
+
+message FeatureReportRequest {
+  string path = 1;
+  // SendFeatureReport: [report_id, ...payload, padding a zero].
+  // GetFeatureReport: buffer [report_id, padding] da riempire.
+  bytes data = 2;
+  bool exclusive = 3;
+  string session_id = 4;
+}
+
+message FeatureReportResponse {
+  // Buffer hidraw grezzo COMPRESO il report id iniziale.
+  bytes data = 1;
+}
+
+message ListenToReportsRequest {
+  string path = 1;
+  bool exclusive = 2;
+  string session_id = 3;
+}
+
+message ListenManyReportsRequest {
+  repeated string paths = 1;
+  bool exclusive = 2;
+  string session_id = 3;
+}
+
+message InputReport {
+  bytes data = 1;
+}
+
+message InputReportWithPath {
+  bytes data = 1;
+  string path = 2;
+}
+
+message LockDeviceRequest {
+  string path = 1;
+  string session_id = 2;
+}
+
+message LockDeviceResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message UnlockDeviceRequest {
+  string path = 1;
+  string session_id = 2;
+}
+
+message UnlockDeviceResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message ShutdownRequest {}
+
+message ShutdownResponse {
+  string message = 1;
+}
+
+message KillProcessOnPortRequest {
+  uint32 port = 1;
+  bool force = 2;
+}
+
+message ProcessInfo {
+  uint32 pid = 1;
+  string name = 2;
+  string command_line = 3;
+}
+
+message KillProcessOnPortResponse {
+  bool success = 1;
+  string message = 2;
+  repeated ProcessInfo killed_processes = 3;
+}

@@ -1,0 +1,24 @@
+[package]
+name = "m1c-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Driver gRPC-Web per la webapp MonsGeek ufficiale (porte loopback 3814/6015/3838)"
+
+[dependencies]
+m1c-transport = { path = "../m1c-transport" }
+tonic = "0.12"
+tonic-web = "0.12"
+prost = "0.13"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+http = "1"
+tower-http = { version = "0.6", features = ["cors", "validate-request"] }
+futures = "0.3"
+async-stream = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+hidapi = "2.6"
+
+[build-dependencies]
+tonic-build = "0.12"

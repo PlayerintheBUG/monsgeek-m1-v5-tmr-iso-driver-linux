@@ -1,0 +1,163 @@
+// iot_manager.IotManager (porta 6015): handshake iniziale che la webapp fa
+// prima di parlare con driver.DriverGrpc (3814) e hid.HidService (3838).
+// Risponde GetVersion con usage_environment="Web", consegna una sessione con
+// StartClientMonitoring e accetta AddDeviceFilter; gli altri metodi sono
+// no-op espliciti. Sono dichiarati solo i campi che il server usa: i nomi e i
+// numeri sono quelli del formato sul filo (interoperabilita'), i campi non
+// dichiarati vengono ignorati in decodifica. I commenti sono nostri.
+
+syntax = "proto3";
+
+package iot_manager;
+
+service IotManager {
+  rpc ControlService(ControlServiceRequest) returns (ControlServiceResponse);
+  rpc SetAutostart(SetAutostartRequest) returns (GeneralResponse);
+  rpc GetAutostart(GetAutostartRequest) returns (GetAutostartResponse);
+  rpc InsertDb(InsertDbRequest) returns (GeneralResponse);
+  rpc DeleteItemFromDb(DeleteItemRequest) returns (GeneralResponse);
+  rpc GetItemFromDb(GetItemRequest) returns (GetItemResponse);
+  rpc GetAllKeysFromDb(GetAllRequest) returns (GetAllResponse);
+  rpc GetAllValuesFromDb(GetAllRequest) returns (GetAllResponse);
+  rpc ControlFeature(ControlFeatureRequest) returns (GeneralResponse);
+  rpc IsRunning(Empty) returns (Empty);
+  rpc ControlDeviceLoopCheckStatus(ControlDeviceLoopCheckStatusInfo) returns (GeneralResponse);
+  rpc ControlAllDeviceLoopCheckStatus(ControlDeviceLoopCheckStatusInfo) returns (GeneralResponse);
+  rpc ControlDeviceLight(ControlDeviceLightInfo) returns (GeneralResponse);
+  rpc StartClientMonitoring(Empty) returns (stream ClientMonitoringResponse);
+  rpc GetVersion(Empty) returns (VersionResponse);
+  rpc KillProcessOnPort(KillProcessOnPortRequest) returns (KillProcessOnPortResponse);
+  rpc AddDeviceFilter(AddDeviceFilterRequest) returns (AddDeviceFilterResponse);
+  rpc Shutdown(Empty) returns (ShutdownResponse);
+}
+
+message Empty {}
+
+message GeneralResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message VersionResponse {
+  string base_version = 1;
+  string git_hash = 2;
+  string full_version = 3;
+  // La webapp richiede esattamente "Web".
+  string usage_environment = 4;
+}
+
+message ClientInfo {
+  uint64 client_id = 1;
+  string session_id = 2;
+}
+
+message ClientMonitoringResponse {
+  oneof response {
+    ClientInfo client_info = 1;
+    // il campo 2 non e' emesso da questo server
+  }
+}
+
+message AddDeviceFilterRequest {
+  string session_id = 1;
+  // il campo 2 (filtri) non serve al gestore no-op: ignorato
+}
+
+message AddDeviceFilterResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message KillProcessOnPortRequest {
+  uint32 port = 1;
+  bool force = 2;
+}
+
+message ProcessInfo {
+  uint32 pid = 1;
+  string name = 2;
+  string command_line = 3;
+}
+
+message KillProcessOnPortResponse {
+  bool success = 1;
+  string message = 2;
+  repeated ProcessInfo killed_processes = 3;
+}
+
+message ControlServiceRequest {
+  // campi 1 e 3 non usati
+  string session_id = 4;
+}
+
+message ControlServiceResponse {
+  bool success = 1;
+  string message = 2;
+  uint32 process_id = 3;
+}
+
+message GetAutostartRequest {
+  string session_id = 1;
+}
+
+message GetAutostartResponse {
+  bool enabled = 1;
+}
+
+message SetAutostartRequest {
+  // campo 1 non usato
+  string session_id = 2;
+}
+
+message InsertDbRequest {
+  string db_path = 1;
+  bytes key = 2;
+  bytes value = 3;
+  string session_id = 4;
+}
+
+message DeleteItemRequest {
+  string db_path = 1;
+  bytes key = 2;
+  string session_id = 4;
+}
+
+message GetItemRequest {
+  string db_path = 1;
+  bytes key = 2;
+  string session_id = 4;
+}
+
+message GetItemResponse {
+  bool success = 1;
+  bytes value = 2;
+}
+
+message GetAllRequest {
+  string db_path = 1;
+  string session_id = 2;
+}
+
+message GetAllResponse {
+  repeated bytes items = 1;
+  string message = 2;
+}
+
+message ControlFeatureRequest {
+  // campi 1 e 2 non usati
+  string session_id = 3;
+}
+
+message ControlDeviceLoopCheckStatusInfo {
+  string device_path = 1;
+  string session_id = 4;
+}
+
+message ControlDeviceLightInfo {
+  string device_path = 1;
+  string session_id = 4;
+}
+
+message ShutdownResponse {
+  string message = 1;
+}

@@ -1,0 +1,18 @@
+monsgeek-driver
+Copyright (C) 2026 PlayerintheBUG and contributors. Licensed under GPL-3.0 (see LICENSE).
+
+Third-party material
+--------------------
+crates/m1c-transport is an adapted copy of "monsgeek-transport" from
+https://github.com/echtzeit-solutions/monsgeek-akko-linux, licensed under
+GPL-3.0; modifications are released under the same license. See that project
+for its original authors and copyright notices.
+
+Trademarks and non-affiliation
+------------------------------
+MonsGeek and Akko are names of their respective owners. This project is not
+affiliated with, endorsed by, or supported by them. The official MonsGeek web
+application, vendor firmware and flash dumps are NOT part of this repository;
+users must obtain them separately. The .proto files in crates/m1c-web/proto
+describe, for interoperability, only the wire format of the local services the
+web application connects to.
