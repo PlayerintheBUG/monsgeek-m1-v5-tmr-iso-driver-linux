@@ -17,6 +17,10 @@ Usalo a tuo rischio (vedi [Sicurezza](#sicurezza-della-tastiera)).
 - **Webapp ufficiale offline** su `http://127.0.0.1:8088`: `m1c-web` risponde
   alle porte che la webapp si aspetta (`3814` driver, `6015` handshake IoT,
   `3838` HID) e traduce le sue richieste in feature report HID reali.
+- Funziona anche con la **webapp ufficiale online** `https://app.monsgeek.com`
+  (non con `web.monsgeek.com`): il browser la carica da HTTPS e parla con il
+  driver locale su `127.0.0.1`. Avvia solo il driver (`m1c-web`), senza la
+  copia offline. Per ammettere altre origini: `M1C_WEB_EXTRA_ORIGINS`.
 - Funzionano end-to-end sul V501: **profili, remap dei tasti, profondità di
   attuazione per-tasto, luci** (effetti ed editor custom per-tasto).
 - **Libreria `m1c-transport`**: discovery hidapi, transport (USB cablato,
@@ -94,8 +98,10 @@ differita). Per questo:
 - **Validazione di `0x65`** (profondità per-tasto): sub-comando noto, tasto
   < 126, pagina < 10, niente pagine PRESS/LIFT 0–3 a zero (è il caso che nel
   dicembre 2026 azzerò la corsa di 14 tasti durante un test).
-- **Rete**: solo loopback, CORS ristretto a `127.0.0.1:8088`/`localhost:8088`,
-  e controllo dell'header `Host` (403 se non è loopback) contro il DNS rebinding.
+- **Rete**: solo loopback. Le richieste con `Origin` fuori allowlist
+  (`127.0.0.1:8088`, `localhost:8088`, `https://app.monsgeek.com`) ricevono 403,
+  come quelle con `Host` non di loopback (difesa dal DNS rebinding). Il
+  preflight CORS include il permesso Private Network Access per Chrome.
 - **Log**: ogni scrittura è registrata in `~/.cache/only-dich/web-traffic.jsonl`
   (nessuna rotazione: contiene dati di configurazione, non condividerlo).
 - **L'eco-verify non è una conferma del firmware**: l'eco è il buffer di
@@ -107,6 +113,7 @@ differita). Per questo:
 
 Variabili d'ambiente (solo per test controllati): `M1C_WEB_UNSAFE=1` disattiva
 i blocchi, `M1C_WEB_ALLOW_EXTRA="0x03,…"` ammette opcode extra,
+`M1C_WEB_EXTRA_ORIGINS="https://…"` ammette altre origini web,
 `M1C_WEB_TRAFFIC_LOG` cambia il percorso del log.
 
 ## Limiti noti

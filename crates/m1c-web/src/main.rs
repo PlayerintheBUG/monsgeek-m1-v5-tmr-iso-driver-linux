@@ -21,15 +21,50 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::validate_request::ValidateRequestHeaderLayer;
 use tracing::{error, info, warn};
 
-/// CORS limitato alla webapp servita su 127.0.0.1:8088: qualunque pagina web
-/// aperta nel browser non deve poter parlare gRPC-Web con i servizi di
-/// controllo della tastiera (comandi remap/LED in whitelist).
+/// Origin web autorizzati a parlare con i servizi: la webapp offline locale e
+/// la webapp ufficiale online (`https://app.monsgeek.com`, che da HTTPS chiama
+/// il loopback). Altre origini con `M1C_WEB_EXTRA_ORIGINS="https://a,https://b"`.
+fn allowed_origins() -> Vec<String> {
+    let mut v: Vec<String> = [
+        "http://127.0.0.1:8088",
+        "http://localhost:8088",
+        "https://app.monsgeek.com",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    if let Ok(extra) = std::env::var("M1C_WEB_EXTRA_ORIGINS") {
+        v.extend(
+            extra
+                .split(',')
+                .map(|s| s.trim().trim_end_matches('/').to_string())
+                .filter(|s| !s.is_empty()),
+        );
+    }
+    v
+}
+
+/// `true` se la richiesta non ha `Origin` (client nativi, curl) o se è
+/// in allowlist. `tonic_web::enable` riflette QUALUNQUE origine con
+/// credenziali: l'allowlist va quindi imposta qui, non dal solo CorsLayer.
+fn origin_ok(origin: Option<&str>, allowed: &[String]) -> bool {
+    match origin {
+        None => true,
+        Some(o) => allowed.iter().any(|a| a == o),
+    }
+}
+
+/// CORS (preflight) ristretto alle origini autorizzate, con il permesso
+/// Private Network Access richiesto da Chrome per le pagine HTTPS pubbliche
+/// che chiamano il loopback.
 fn cors() -> CorsLayer {
+    let origins: Vec<http::HeaderValue> = allowed_origins()
+        .iter()
+        .filter_map(|o| o.parse().ok())
+        .collect();
     CorsLayer::new()
-        .allow_origin([
-            "http://127.0.0.1:8088".parse().expect("origin valido"),
-            "http://localhost:8088".parse().expect("origin valido"),
-        ])
+        .allow_origin(origins)
+        .allow_private_network(true)
         .allow_headers(Any)
         .allow_methods(Any)
         .expose_headers(Any)
@@ -50,15 +85,27 @@ fn host_ok(host: Option<&str>) -> bool {
     matches!(name, "127.0.0.1" | "localhost" | "[::1]") && PORTS.contains(&port)
 }
 
-/// Layer che rifiuta le richieste con `Host` non di loopback.
+/// Layer che rifiuta le richieste con `Host` non di loopback o `Origin` non
+/// in allowlist.
 fn host_guard<B>() -> ValidateRequestHeaderLayer<
     impl Fn(&mut http::Request<B>) -> Result<(), http::Response<tonic::body::BoxBody>> + Clone,
 > {
-    ValidateRequestHeaderLayer::custom(|req: &mut http::Request<B>| {
+    let allowed = allowed_origins();
+    ValidateRequestHeaderLayer::custom(move |req: &mut http::Request<B>| {
         let host = req
             .headers()
             .get(http::header::HOST)
             .and_then(|v| v.to_str().ok());
+        let origin = req
+            .headers()
+            .get(http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok());
+        if !origin_ok(origin, &allowed) {
+            warn!("richiesta rifiutata: Origin non autorizzato ({origin:?})");
+            let mut r = http::Response::new(tonic::body::empty_body());
+            *r.status_mut() = http::StatusCode::FORBIDDEN;
+            return Err(r);
+        }
         if host_ok(host) {
             Ok(())
         } else {
@@ -173,7 +220,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::host_ok;
+    use super::{host_ok, origin_ok};
+
+    #[test]
+    fn origin_ok_ammette_solo_allowlist_o_nessuna_origin() {
+        let a = vec![
+            "http://127.0.0.1:8088".to_string(),
+            "https://app.monsgeek.com".to_string(),
+        ];
+        assert!(origin_ok(None, &a));
+        assert!(origin_ok(Some("https://app.monsgeek.com"), &a));
+        assert!(origin_ok(Some("http://127.0.0.1:8088"), &a));
+        assert!(!origin_ok(Some("https://web.monsgeek.com"), &a));
+        assert!(!origin_ok(Some("https://app.monsgeek.com.evil.com"), &a));
+        assert!(!origin_ok(Some("https://evil.com"), &a));
+    }
 
     #[test]
     fn host_ok_accetta_solo_loopback_con_porte_note() {

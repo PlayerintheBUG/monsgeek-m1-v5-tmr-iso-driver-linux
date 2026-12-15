@@ -89,7 +89,7 @@ in una cartella locale configurabile con `WEBAPP_DIR`, servita su
   `05 0f` collassano senza ingoiare i report live.
 - `keyboard_alive` riusa l'`HidApi` del refresh dei device (nessun handle
   extra) per controllare la presenza della tastiera.
-- CORS ristretto a `http://127.0.0.1:8088` / `http://localhost:8088`.
+- Origin ammessi: `127.0.0.1:8088`, `localhost:8088` e `https://app.monsgeek.com` (+ `M1C_WEB_EXTRA_ORIGINS`); le altre ricevono 403. Va imposto nel guard di `main.rs`, perché `tonic_web::enable` riflette qualunque origine con credenziali.
 - **Discovery**: la tastiera può essere staccata/riattaccata; il driver la
   riprende da sola.
 
