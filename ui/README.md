@@ -67,8 +67,7 @@ cargo test -p m1c-web              # backend (non tocca la tastiera)
 
 ## Da verificare / fase 2
 
-- Unità della profondità live: assunta uguale alla precisione della corsa
-  (0.005 mm sulla nostra unità). Va confermata premendo a fondo un tasto (~4 mm).
 - Indice del tasto Fn (65): da confermare con *Impostazioni → Diagnostica*.
-- Lettura del keymap (`0x8A`), macro, livello Fn,
-  modalità gamepad: non verificati, mostrati come "In arrivo".
+- Remap avanzato (multimedia, mouse, combinazioni), macro, livello Fn,
+  modalità gamepad: non verificati, mostrati come "In arrivo". Il keymap si
+  legge già (`0x8A`): le voci speciali vengono descritte ma non assegnate.

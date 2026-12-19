@@ -27,6 +27,8 @@ const READ_ONLY_SUBS = { switchType: P.SUB.SWITCH_TYPE };
 
 const HISTORY_MAX = 100;
 const SETTLE_AFTER_COMMIT_MS = 400;
+// 0x0A con "salva" riscrive la flash; 0x8A la rilegge (provato: ok dopo 500 ms).
+const SETTLE_AFTER_KEYMAP_MS = 700;
 
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -45,6 +47,7 @@ export class Store {
 
     this.info = null; // { deviceId, fw, multiplier, precision, gamepad }
     this.profile = 0;
+    this.keymapRead = false;
     this.device = { keys: {}, led: null, settings: {}, keymap: {}, userPics: [] };
     this.draft = this.emptyDraft();
     this.undoStack = [];
@@ -134,8 +137,23 @@ export class Store {
     }
     this.device.keys = keys;
     this.device.led = P.decLedParam(await this.api.send(P.qLedParam()));
-    // Keymap: lettura (0x8A) non ancora verificata → keymap di fabbrica.
-    this.device.keymap = Object.fromEntries(MAGNETIC_KEYS.filter((k) => k.hid).map((k) => [k.index, k.hid]));
+    await this.loadKeymap();
+  }
+
+  /**
+   * Keymap (layer 0) del profilo attivo via 0x8A: voci da 4 byte per indice.
+   * Se la lettura fallisce si ripiega sul keymap di fabbrica (keymapRead = false).
+   */
+  async loadKeymap() {
+    try {
+      const entries = P.decKeymap(await this.api.queryAll(P.qKeymap(this.profile, 0)));
+      this.device.keymap = Object.fromEntries(entries.map((e, i) => [i, e]));
+      this.keymapRead = true;
+    } catch (e) {
+      console.warn('keymap non letto: uso quello di fabbrica', e);
+      this.device.keymap = Object.fromEntries(MAGNETIC_KEYS.filter((k) => k.hid).map((k) => [k.index, P.keymapEntryForHid(k.hid)]));
+      this.keymapRead = false;
+    }
   }
 
   async loadSettings() {
@@ -199,7 +217,14 @@ export class Store {
 
   get led() { return this.draft.led ?? this.device.led; }
 
-  keymapValue(index) { return this.draft.keymap[index] ?? this.device.keymap[index]; }
+  /** hid del tasto normale assegnato (bozza ?? letto), null per voci speciali. */
+  keymapValue(index) { return this.draft.keymap[index] ?? P.keymapEntryHid(this.device.keymap[index]); }
+
+  /** Voce effettiva da 4 byte (bozza ?? letta), o null se sconosciuta. */
+  keymapEntry(index) {
+    const d = this.draft.keymap[index];
+    return d !== undefined ? P.keymapEntryForHid(d) : (this.device.keymap[index] ?? null);
+  }
 
   /** Colore effettivo (bozza ?? letto) del tasto `index` nell'immagine `pic`. */
   userPicColor(pic, index) {
@@ -287,7 +312,7 @@ export class Store {
   setKeymap(indices, hid) {
     this.pushHistory();
     for (const i of indices) {
-      if (this.device.keymap[i] === hid) delete this.draft.keymap[i];
+      if (P.keymapEntryHid(this.device.keymap[i]) === hid) delete this.draft.keymap[i];
       else this.draft.keymap[i] = hid;
     }
     this.changed();
@@ -328,6 +353,7 @@ export class Store {
       out.push({ kind: 'led', from: this.device.led, to: this.draft.led });
     }
     for (const [i, hid] of Object.entries(this.draft.keymap)) {
+      if (P.keymapEntryHid(this.device.keymap[i]) === hid) continue; // fantasma
       out.push({ kind: 'keymap', index: Number(i), from: this.device.keymap[i], to: hid });
     }
     for (const [pic, colors] of Object.entries(this.draft.userPics)) {
@@ -422,6 +448,7 @@ export class Store {
       if (ledFrame) { await this.api.send(ledFrame); written++; }
       // 3. keymap (0x0A) per singolo tasto, layer 0 del profilo attivo
       for (const frame of keymapFrames) { await this.api.send(frame); written++; }
+      if (keymapFrames.length) await sleep(SETTLE_AFTER_KEYMAP_MS); // salvataggio in flash, poi 0x8A
       // 4. immagini utente (0x0C): 7 pagine, l'ultima fa salvare in flash
       for (const frame of picFrames) { await this.api.send(frame); written++; }
       if (picFrames.length) await sleep(SETTLE_AFTER_COMMIT_MS);
@@ -433,7 +460,7 @@ export class Store {
       const expectSettings = clone(this.draft.settings);
       const expectKeys = clone(this.draft.keys);
       const expectLed = clone(this.draft.led);
-      const expectKeymap = clone(this.draft.keymap);
+      const expectKeymap = Object.fromEntries(changes.filter((c) => c.kind === 'keymap').map((c) => [c.index, c.to]));
       await this.loadProfileData();
       const mismatches = [];
       for (const [i, fields] of Object.entries(expectKeys)) {
@@ -455,11 +482,20 @@ export class Store {
       for (const [name, value] of Object.entries(expectSettings)) {
         if (!same(this.device.settings[name], value)) mismatches.push({ field: 'setting', name, expected: value, got: this.device.settings[name] });
       }
-      // Il keymap non si può rileggere: lo teniamo come "applicato" localmente.
-      for (const [i, hid] of Object.entries(expectKeymap)) this.device.keymap[i] = hid;
+      // Keymap riletto da loadProfileData (0x8A legge la flash). Se la lettura
+      // non è disponibile lo si tiene come "applicato" localmente.
+      if (this.keymapRead) {
+        for (const [i, hid] of Object.entries(expectKeymap)) {
+          const got = this.device.keymap[i];
+          if (P.keymapEntryHid(got) !== hid) mismatches.push({ field: 'keymap', index: Number(i), expected: hid, got });
+        }
+      } else {
+        for (const [i, hid] of Object.entries(expectKeymap)) this.device.keymap[i] = P.keymapEntryForHid(hid);
+      }
       this.draft = this.emptyDraft();
       for (const mm of mismatches) {
-        if (mm.index !== undefined) (this.draft.keys[mm.index] ??= {})[mm.field] = mm.expected;
+        if (mm.field === 'keymap') this.draft.keymap[mm.index] = mm.expected;
+        else if (mm.index !== undefined) (this.draft.keys[mm.index] ??= {})[mm.field] = mm.expected;
         else if (mm.field === 'led') this.draft.led = mm.expected;
         else if (mm.field === 'setting') this.draft.settings[mm.name] = mm.expected;
         else if (mm.field === 'userpic') {
@@ -468,7 +504,7 @@ export class Store {
       }
       this.undoStack = [];
       this.redoStack = [];
-      return { ok: mismatches.length === 0, written, mismatches, keymapUnverified: Object.keys(expectKeymap).length };
+      return { ok: mismatches.length === 0, written, mismatches, keymapUnverified: this.keymapRead ? 0 : Object.keys(expectKeymap).length };
     } catch (e) {
       this.fail(e);
       return { ok: false, written, error: e.message, blocked: !!e.blocked };

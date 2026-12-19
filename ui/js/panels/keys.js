@@ -1,8 +1,8 @@
 // Pannello "Tasti": funzione (keymap) dei tasti selezionati.
-// Fase 1: la lettura del keymap (0x8A) NON è verificata (PROTOCOLLO.md), quindi
-// si mostra il keymap di fabbrica più le modifiche fatte qui (bozza store).
-// Multimedia, mouse, macro, layer Fn e combinazioni sono fase 2: mostrati
-// disattivati. Il tasto Fn non è rimappabile (nessun codice HID di fabbrica).
+// Il keymap del profilo attivo è letto dalla tastiera (0x8A, layer 0) e
+// riletto dopo "Applica". Si assegnano tasti normali; multimedia, mouse,
+// macro, layer Fn e combinazioni sono fase 2 (lette e descritte, ma
+// assegnabili solo più avanti). Il tasto Fn non è rimappabile (nessun codice HID di fabbrica).
 //
 // Passo di annulla: store.setKeymap accetta UN hid per chiamata e ogni tasto
 // ha il proprio hid di fabbrica → "Ripristina funzione di fabbrica" fa una
@@ -10,12 +10,12 @@
 // pubblica.
 
 import { addStrings } from '../i18n.js';
-import { KEY_NAMES, KEY_GROUPS, HID_BY_CODE } from '../keycodes.js';
+import { KEY_GROUPS, HID_BY_CODE, hidName as baseHidName, entryLabel } from '../keycodes.js';
 
 addStrings('it', {
   keys: {
     title: 'Tasti',
-    notice: 'La tastiera non permette ancora di rileggere il keymap: qui vedi quello di fabbrica più le modifiche fatte in questa scheda. Dopo “Applica” verifica premendo i tasti.',
+    notice: 'Impossibile leggere il keymap dalla tastiera: qui vedi quello di fabbrica più le modifiche fatte in questa scheda. Dopo “Applica” verifica premendo i tasti.',
     current: 'Funzione',
     factory: 'Di fabbrica',
     assign: 'Assegna funzione',
@@ -41,7 +41,7 @@ addStrings('it', {
 addStrings('en', {
   keys: {
     title: 'Keys',
-    notice: 'The keyboard cannot read the keymap back yet: here you see the factory one plus the changes made in this tab. After “Apply” verify by pressing the keys.',
+    notice: 'Could not read the keymap from the keyboard: here you see the factory one plus the changes made in this tab. After “Apply” verify by pressing the keys.',
     current: 'Current',
     factory: 'Factory',
     assign: 'Assign function',
@@ -84,7 +84,8 @@ export function mount(el, ctx) {
     h('h3', { class: 'section-title', text: t(titleKey) }), ...children);
 
   el.append(h('h2', { text: t('keys.title') }));
-  el.append(h('div', { class: 'notice', text: t('keys.notice') }));
+  const noticeEl = h('div', { class: 'notice', text: t('keys.notice') });
+  el.append(noticeEl);
 
   const emptyEl = h('div', { class: 'empty', text: t('sel.none') });
   el.append(emptyEl);
@@ -97,16 +98,13 @@ export function mount(el, ctx) {
   const fnWarn = h('div', { class: 'notice', style: 'display:none;margin-top:10px', text: t('keys.fnWarn') });
   bodyEl.append(section('keys.current', h('div', { class: 'card' }, listEl), fnWarn));
 
-  function hidName(hid) {
-    if (hid == null) return t('common.unknown');
-    return KEY_NAMES[hid] ?? `HID 0x${hid.toString(16).padStart(2, '0')}`;
-  }
+  const hidName = (hid) => (hid == null ? t('common.unknown') : baseHidName(hid));
   function renderList() {
     listEl.replaceChildren(...[...store.selection].map((i) => {
       const k = layout.KEY_BY_INDEX.get(i);
       return h('div', { style: 'display:flex;gap:12px;padding:5px 0;border-bottom:1px solid var(--line);flex-wrap:wrap' },
         h('strong', { style: 'min-width:80px', text: k.label || k.code }),
-        h('span', { style: 'color:var(--muted)', text: `${t('keys.current')}: ${hidName(store.keymapValue(i))}` }),
+        h('span', { style: 'color:var(--muted)', text: `${t('keys.current')}: ${entryLabel(store.keymapEntry(i), t)}` }),
         h('span', { style: 'color:var(--dim)', text: `${t('keys.factory')}: ${hidName(k.hid)}` }));
     }));
   }
@@ -226,6 +224,7 @@ export function mount(el, ctx) {
 
   // ---------------------------------------------------------------- update
   function update() {
+    noticeEl.style.display = store.keymapRead ? 'none' : '';
     const sel = [...store.selection];
     emptyEl.style.display = sel.length ? 'none' : '';
     bodyEl.style.display = sel.length ? '' : 'none';

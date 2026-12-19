@@ -115,20 +115,48 @@ Le posizioni senza tasto restano a 0.
 | SET_MAGNETISM_REPORT `0x1B` [W] | `[0x1B, 1]` attiva, `[0x1B, 0]` disattiva |
 
 Eventi: input report `05 1B lo hi indice` → `KeyDepth { key_index, depth_raw }`
-(inoltrati dal backend come `{"ev":"depth"}`). `depth_raw ÷ m` → mm (da
-confermare sul campo con un tasto premuto a fondo).
+(inoltrati dal backend come `{"ev":"depth"}`). `depth_raw ÷ m` → mm (confermato
+dall'utente il 2026-12-20).
 
-## Keymap
+## Keymap (lettura [R] e scrittura [W] verificate il 2026-12-20)
 
 | Comando | Frame |
 |---|---|
-| SET_KEYMATRIX `0x0A` [W] (singolo tasto) | `[0x0A, profilo, indice, 0, 0, 1, layer, (ck), a, b, c, d]` |
-| GET_KEYMATRIX `0x8A` [X] | `[0x8A, profilo, 0xFF, pagina, layer]` × 8 pagine → 4 B per tasto |
+| SET_KEYMATRIX `0x0A` [W] (singolo tasto) | `[0x0A, profilo, indice, 0, 0, 1 (salva), layer, (ck), a, b, c, d]` |
+| GET_KEYMATRIX `0x8A` [R] | `[0x8A, profilo, 0xFF, pagina 0..7, layer 0..3]` → 64 B = 16 tasti da 4 B |
 
-Codifica dei 4 byte `a b c d` per un tasto normale: `[0, hid, 0, 0]` (frame
-catturato: Caps → A = `00 04 00 00`). Le altre codifiche (combinazioni, media,
-mouse, macro, Fn) sono **fase 2**: senza `0x8A` la UI non può leggere il keymap
-attuale e mostra quello di fabbrica più le modifiche fatte da lei stessa.
+Codifica dei 4 byte `[tipo, a, b, c]`, ricavata dalla flash di fabbrica e dal
+decoder della webapp ufficiale:
+
+| Tipo | Significato |
+|---|---|
+| `0` | tastiera: `[0, maschera modificatori, hid, hid2]`; tasto normale `[0, 0, hid, 0]`, `[0,0,0,0]` = disattivato |
+| `1` | mouse |
+| `9` | macro `[9, modo, indice, 0]` |
+| `22` | snap `[22, n, hid, 0]` |
+| `24` | mod-tap `[24, hid, hid2, tempo/10]` |
+| altri | funzioni speciali (multimedia, Fn…), mostrate in esadecimale |
+
+**Attenzione:** la prima versione della UI scriveva `[0, hid, 0, 0]`, ma il byte 1
+è la maschera dei modificatori (`0x04` = Alt sinistro), quindi Caps → A sarebbe
+diventato Alt. Corretto in `[0, 0, hid, 0]`; la lettura del 2026-12-20 mostra che
+nessun tasto era stato rimappato con la codifica sbagliata.
+
+Firmware V501:
+- `0x8A` (handler `0x080140A6`) legge dalla **flash** a `0x08028800 + profilo*0x800 +
+  layer*0x200 + pagina*0x40` (profilo 4 = zona del livello Fn, oltre si esce dalla
+  flash). La lettura dal vivo dei 4 profili × 4 layer coincide byte per byte col
+  dump della flash. Layer 0 = funzione normale; i layer 1–3 sono vuoti di fabbrica.
+- `0x0A` (handler `0x08006C1C`) copia i 4 byte così come sono nella tabella RAM
+  `base + layer*512 + indice*4` e, con "salva", la riscrive in flash (dopo ~400 ms
+  `0x8A` restituisce il nuovo valore: giro provato su layer 1, poi ripristinato).
+  Il modo a blocchi (`indice` = 0xFF) copia `len` byte a `pagina*56` senza limiti.
+- Nessun controllo di range: `traffic::validate_keymap` ammette solo `0x0A` a tasto
+  singolo (profilo 0..3, indice 0..125, layer 0..3) e `0x8A` a blocchi (profilo
+  0..3, pagina 0..7, layer 0..3).
+
+La UI legge il layer 0 del profilo attivo al caricamento e a ogni cambio profilo,
+e lo rilegge dopo "Applica": se un tasto non coincide resta in bozza.
 
 ## Impostazioni (lettura [R], scrittura [W] dal 2026-12-19)
 
@@ -165,5 +193,5 @@ fine della flash. Per questo `traffic::validate_userpic` ammette solo `img`
 0..4, la forma a blocchi (`0xFF`), pagine/lunghezze dentro i 384 B e `ultimo`
 solo sulla pagina 6 (stesso controllo sulla lettura `0x8C`).
 
-Macro (`0x0B`/`0x8B`), layer Fn (`0x10`/`0x90`), modalità gamepad
-(`0x1D`/`0x9D`) e lettura del keymap restano [X].
+Macro (`0x0B`/`0x8B`), layer Fn (`0x10`/`0x90`) e modalità gamepad
+(`0x1D`/`0x9D`) restano [X].

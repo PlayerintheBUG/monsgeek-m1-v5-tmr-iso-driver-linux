@@ -25,6 +25,7 @@ export const OP = {
   SET_MULTI_MAGNETISM: 0x65,
   SET_MAGNETISM_REPORT: 0x1B,
   SET_KEYMATRIX: 0x0A,
+  GET_KEYMATRIX: 0x8A,
   GET_REPORT: 0x83,
   GET_DEBOUNCE: 0x86,
   GET_KBOPTION: 0x89,
@@ -588,14 +589,84 @@ export function sKeyValue(sub, index, value, commit, multiplier) {
   return { op: "set", frame, checksum: "bit7" };
 }
 
-// [0x0A, profilo, indice, 0, 0, 1, layer, (ck=0), a, b, c, d]
-// con codifica tasto normale [a,b,c,d] = [0, hid, 0, 0].
-export function sKeymapKey(profile, layer, index, hid) {
+// ---------------------------------------------------------------------------
+// Keymap (V501, verificato il 2026-12-20: firmware disassemblato, lettura dal
+// vivo identica al dump della flash, giro scrittura/rilettura su layer 1).
+// Ogni tasto occupa 4 byte [tipo, a, b, c]:
+//   tipo 0  tastiera: [0, maschera modificatori, hid, hid2]
+//           (tasto normale [0, 0, hid, 0]; [0,0,0,0] = disattivato)
+//   tipo 1  mouse, 9 macro [9, modo, indice, 0], 22 snap [22, n, hid, 0],
+//   tipo 24 mod-tap [24, hid, hid2, tempo/10]; altri = funzioni speciali.
+// GET 0x8A legge dalla FLASH: [0x8A, profilo, 0xFF, pagina 0..7, layer 0..3]
+// → 64 B = 16 tasti. Profili 0..3, 4 layer da 128 tasti (layer 0 = normale).
+// ---------------------------------------------------------------------------
+export const KEYMAP_PAGES = 8;
+export const KEYMAP_KEYS = 128;
+
+export function qKeymap(profile, layer = 0) {
   assertInt("profile", profile, 0, 3);
-  assertInt("layer", layer, 0, 7);
-  assertInt("index", index, 0, 125);
+  assertInt("layer", layer, 0, 3);
+  return Array.from({ length: KEYMAP_PAGES }, (_, page) => query(OP.GET_KEYMATRIX, profile, 0xFF, page, layer));
+}
+
+/** 512 byte -> 128 voci da 4 byte (array di numeri). */
+export function decKeymap(bytes) {
+  needBytes(bytes, KEYMAP_KEYS * 4, "decKeymap");
+  return Array.from({ length: KEYMAP_KEYS }, (_, i) => [...bytes.slice(i * 4, i * 4 + 4)].map(Number));
+}
+
+/** Voce per un tasto normale. */
+export function keymapEntryForHid(hid) {
   assertInt("hid", hid, 0, 255);
-  return setFrame(OP.SET_KEYMATRIX, [profile, index, 0, 0, 1, layer, 0, 0, hid, 0, 0], "bit7");
+  return [0, 0, hid, 0];
+}
+
+/** hid se la voce è un tasto normale [0,0,hid,0] (hid != 0), altrimenti null. */
+export function keymapEntryHid(entry) {
+  if (!Array.isArray(entry)) return null;
+  const [t, a, b, c] = entry;
+  return t === 0 && a === 0 && c === 0 && b !== 0 ? b : null;
+}
+
+export const MOD_NAMES = ["L Ctrl", "L Shift", "L Alt", "L Win", "R Ctrl", "R Shift", "R Alt", "R Win"];
+
+/**
+ * Interpreta una voce del keymap:
+ * { type: 'key', hid } | { type: 'combo', mods: [nomi], hid, hid2 } |
+ * { type: 'disabled' } | { type: 'mouse' | 'macro' | 'snap' | 'modtap' | 'special', raw, ... }
+ */
+export function parseKeymapEntry(entry) {
+  const raw = Array.isArray(entry) ? entry.slice(0, 4) : [0, 0, 0, 0];
+  const [t, a, b, c] = raw;
+  if (t === 0) {
+    if (a === 0 && b === 0 && c === 0) return { type: "disabled", raw };
+    if (a === 0 && c === 0) return { type: "key", hid: b, raw };
+    const mods = MOD_NAMES.filter((_, i) => a & (1 << i));
+    return { type: "combo", mods, hid: b, hid2: c, raw };
+  }
+  if (t === 1) return { type: "mouse", raw };
+  if (t === 9) return { type: "macro", index: b, mode: a, raw };
+  if (t === 22 && ![4, 6, 7].includes(a)) return { type: "snap", hid: b, raw };
+  if (t === 24) return { type: "modtap", hid: a, hid2: b, timeMs: c * 10, raw };
+  return { type: "special", raw };
+}
+
+/**
+ * Frame per un singolo tasto: [0x0A, profilo, indice, 0, 0, 1(salva), layer, (ck), a, b, c, d].
+ * Il firmware copia i 4 byte così come sono (handler 0x08006C1C).
+ */
+export function sKeymapEntry(profile, layer, index, entry) {
+  assertInt("profile", profile, 0, 3);
+  assertInt("layer", layer, 0, 3);
+  assertInt("index", index, 0, 125);
+  if (!Array.isArray(entry) || entry.length !== 4) throw new Error("sKeymapEntry: entry deve avere 4 byte");
+  entry.forEach((v, i) => assertInt(`entry[${i}]`, v, 0, 255));
+  return setFrame(OP.SET_KEYMATRIX, [profile, index, 0, 0, 1, layer, 0, ...entry], "bit7");
+}
+
+/** Tasto normale: voce [0, 0, hid, 0] (come nella flash di fabbrica). */
+export function sKeymapKey(profile, layer, index, hid) {
+  return sKeymapEntry(profile, layer, index, keymapEntryForHid(hid));
 }
 
 // Campo -> sub di 0x65.

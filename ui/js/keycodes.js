@@ -1,6 +1,9 @@
 // Codici HID (usage page 0x07, tastiera) usati dal keymap: nome breve e
-// gruppi per il selettore della funzione. Solo tasti "normali" (codifica
-// [0, hid, 0, 0] verificata); media, mouse, macro e Fn sono fase 2.
+// gruppi per il selettore della funzione. Si assegnano solo tasti "normali"
+// (codifica [0, 0, hid, 0], verificata sul V501); le altre voci lette dalla
+// tastiera (combinazioni, mouse, macro…) sono solo descritte (entryLabel).
+
+import { parseKeymapEntry } from './protocol.js';
 
 export const KEY_NAMES = {};
 export const KEY_GROUPS = [];
@@ -37,3 +40,25 @@ for (let i = 0; i < 26; i++) HID_BY_CODE[`Key${String.fromCharCode(65 + i)}`] = 
 for (let i = 1; i <= 9; i++) HID_BY_CODE[`Digit${i}`] = 0x1d + i;
 HID_BY_CODE.Digit0 = 0x27;
 for (let i = 1; i <= 12; i++) HID_BY_CODE[`F${i}`] = 0x39 + i;
+
+/** Nome di un codice HID (o "HID 0x..") */
+export function hidName(hid) {
+  if (hid == null) return '—';
+  return KEY_NAMES[hid] ?? `HID 0x${hid.toString(16).padStart(2, '0')}`;
+}
+
+/** Descrizione leggibile di una voce del keymap da 4 byte. `t` = funzione i18n. */
+export function entryLabel(entry, t) {
+  if (!entry) return t('common.unknown');
+  const e = parseKeymapEntry(entry);
+  switch (e.type) {
+    case 'key': return hidName(e.hid);
+    case 'disabled': return t('keymap.disabled');
+    case 'combo': return [...e.mods, ...[e.hid, e.hid2].filter(Boolean).map(hidName)].join(' + ');
+    case 'mouse': return t('keymap.mouse');
+    case 'macro': return t('keymap.macro', { n: e.index + 1 });
+    case 'snap': return t('keymap.snap', { key: hidName(e.hid) });
+    case 'modtap': return t('keymap.modtap', { key: hidName(e.hid), key2: hidName(e.hid2) });
+    default: return `${t('keymap.special')} (${e.raw.map((b) => b.toString(16).padStart(2, '0')).join(' ')})`;
+  }
+}

@@ -331,8 +331,8 @@ const SET_LED_LIGHTING: &[u8] = &[0x07, 0x08];
 /// `0xE5/0xE6` magnetism. Read-like: nessun effetto persistente osservato
 /// (le tabelle cambiano solo a valle dei SET dell'utente).
 const QUERY_SEEN: &[u8] = &[
-    0x80, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8C, 0x8F, 0x91, 0x97, 0xAD, 0xAE, 0xE5,
-    0xE6,
+    0x80, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8C, 0x8F, 0x91, 0x97, 0xAD, 0xAE,
+    0xE5, 0xE6,
 ];
 
 /// `0x0A` SET_KEYMATRIX: il remap dei tasti. Catturato il 2026-12-11 come
@@ -391,7 +391,10 @@ pub fn write_verdict(frame: &[u8]) -> WriteVerdict {
     if let Some(reason) = validate_multi_magnetism(frame) {
         return WriteVerdict::Malformed(reason);
     }
-    if let Some(reason) = validate_userpic(frame).or_else(|| validate_settings(frame)) {
+    if let Some(reason) = validate_userpic(frame)
+        .or_else(|| validate_settings(frame))
+        .or_else(|| validate_keymap(frame))
+    {
         return WriteVerdict::Malformed(reason);
     }
     let cmd = match frame.first() {
@@ -480,6 +483,33 @@ pub fn validate_userpic(frame: &[u8]) -> Option<&'static str> {
                 return Some("0x8C: solo lettura a blocchi, immagine 0..4, pagina 0..5");
             }
             None
+        }
+        _ => None,
+    }
+}
+
+/// Keymap (2026-12-20, V501). Formato di un tasto, 4 byte: `[tipo, a, b, c]`;
+/// tipo 0 = tastiera `[0, maschera modificatori, hid, hid2]` (tasto normale
+/// `[0, 0, hid, 0]`, come nella flash di fabbrica), 0/0/0/0 = disattivato,
+/// 1 mouse, 9 macro, 22 snap, 24 mod-tap.
+///   - `0x0A` SET_KEYMATRIX (handler 0x08006C1C): `[1]`=profilo `[2]`=indice
+///     (0xFF = blocco) `[3]`=pagina `[4]`=lunghezza `[5]`=salva `[6]`=layer
+///     `[8..12]`=tasto. Copia i 4 byte nella tabella RAM `base + layer*512 +
+///     indice*4` senza limiti; il modo a blocchi copia `[4]` byte a
+///     `pagina*56`. Ammesso solo il tasto singolo con indice/layer nei limiti.
+///   - `0x8A` GET_KEYMATRIX (0x080140A6): `[1]`=profilo `[2]`=0xFF `[3]`=pagina
+///     `[4]`=layer → 64 B dalla **flash** a `0x08028800 + profilo*0x800 +
+///     layer*0x200 + pagina*0x40` (profilo 4 = zona del livello Fn; oltre si
+///     esce dalla flash → hard fault). Solo lettura a blocchi.
+pub fn validate_keymap(frame: &[u8]) -> Option<&'static str> {
+    let body = strip_report_id(frame);
+    let b = |i: usize| body.get(i).copied().unwrap_or(0);
+    match body.first() {
+        Some(0x0A) if b(1) > 3 || b(2) > 125 || b(5) > 1 || b(6) > 3 => {
+            Some("0x0A: solo tasto singolo (profilo 0..3, indice 0..125, layer 0..3)")
+        }
+        Some(0x8A) if b(1) > 3 || b(2) != 0xFF || b(3) > 7 || b(4) > 3 => {
+            Some("0x8A: solo lettura a blocchi (profilo 0..3, pagina 0..7, layer 0..3)")
         }
         _ => None,
     }
@@ -837,6 +867,30 @@ mod tests {
         assert!(matches!(write_verdict(&[0x8C, 9, 0xFF, 0]), WriteVerdict::Malformed(_)));
         assert!(matches!(write_verdict(&[0x8C, 0, 0xFF, 6]), WriteVerdict::Malformed(_)));
         assert!(matches!(write_verdict(&[0x8C, 0, 3, 0]), WriteVerdict::Malformed(_)));
+    }
+
+    #[test]
+    fn keymap_solo_frame_sicuri() {
+        // scrittura di un tasto: Caps (3) → A, formato [0, 0, hid, 0]
+        let ok = [0x0A, 0, 3, 0, 0, 1, 0, 0, 0, 0, 0x04, 0];
+        assert_eq!(write_verdict(&ok), WriteVerdict::Allowed);
+        for bad in [
+            [0x0A, 4, 3, 0, 0, 1, 0, 0, 0, 0, 4, 0],    // profilo
+            [0x0A, 0, 0xFF, 0, 56, 1, 0, 0, 0, 0, 4, 0], // modo a blocchi
+            [0x0A, 0, 126, 0, 0, 1, 0, 0, 0, 0, 4, 0],  // indice
+            [0x0A, 0, 3, 0, 0, 1, 4, 0, 0, 0, 4, 0],    // layer
+            [0x0A, 0, 3, 0, 0, 2, 0, 0, 0, 0, 4, 0],    // flag salva
+        ] {
+            assert!(matches!(write_verdict(&bad), WriteVerdict::Malformed(_)), "{bad:?}");
+        }
+        // forma con report id
+        assert!(matches!(write_verdict(&[0x00, 0x0A, 0, 0xFF, 0, 56, 1, 0]), WriteVerdict::Malformed(_)));
+        // lettura 0x8A
+        assert_eq!(write_verdict(&[0x8A, 3, 0xFF, 7, 3]), WriteVerdict::Allowed);
+        assert_eq!(write_verdict(&[0x00, 0x8A, 0, 0xFF, 0, 0]), WriteVerdict::Allowed);
+        for bad in [[0x8A, 4, 0xFF, 0, 0], [0x8A, 0, 3, 0, 0], [0x8A, 0, 0xFF, 8, 0], [0x8A, 0, 0xFF, 0, 4]] {
+            assert!(matches!(write_verdict(&bad), WriteVerdict::Malformed(_)), "{bad:?}");
+        }
     }
 
     #[test]
