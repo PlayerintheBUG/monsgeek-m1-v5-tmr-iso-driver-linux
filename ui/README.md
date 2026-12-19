@@ -4,8 +4,16 @@ Configuratore web per la MonsGeek M1 V5 TMR ISO, servito da `m1c-web` su
 **http://127.0.0.1:8090** (stesso processo del driver, nessun servizio in più).
 
 ```bash
-scripts/apri-ui.sh          # avvia il driver se serve e apre una finestra dedicata
+scripts/installa.sh         # installa per l'utente: menu "MonsGeek M1 — Configuratore", comando monsgeek-m1
+scripts/installa.sh --disinstalla
+scripts/apri-ui.sh          # senza installare: usa il binario della repo e apre una finestra dedicata
 ```
+
+L'installazione copia driver e interfaccia fuori dalla repo
+(`~/.local/lib/monsgeek-m1`, `~/.local/share/monsgeek-m1/ui`), registra il
+servizio utente `monsgeek-driver-web` (parte al login, `UI_DIR` punta alla
+copia installata) e apre la UI nel browser predefinito. Dopo un aggiornamento
+della repo basta rilanciarla.
 
 ## Cosa fa (fase 1: solo funzioni verificate)
 
