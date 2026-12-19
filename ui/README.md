@@ -21,7 +21,8 @@ scripts/apri-ui.sh          # avvia il driver se serve e apre una finestra dedic
 - **Tasti**: remap ai tasti HID normali (`0x0A`).
 - **Luci**: modalità, luminosità, velocità, colore (`0x07`).
 - **Profili**: cambio del profilo attivo (`0x04`).
-- **Impostazioni**: informazioni in sola lettura + diagnostica della mappa tasti.
+- **Luci → Colori per tasto**: le 5 immagini utente lette dalla tastiera (`0x8C`) e mostrate col colore vero; pennello, riempimento, gradiente, contagocce (`0x0C`).
+- **Impostazioni**: polling rate, debounce, sistema, Fn, anti-pressione, WASD/frecce, RT stab, spegnimento (`0x03`/`0x06`/`0x09`/`0x11`) + diagnostica della mappa tasti.
 
 Tutto passa da una **bozza**: niente viene scritto finché non premi *Applica*
 (Ctrl+Invio). Dopo la scrittura la UI **rilegge** i valori dalla tastiera e
@@ -61,5 +62,5 @@ cargo test -p m1c-web              # backend (non tocca la tastiera)
 - Unità della profondità live: assunta uguale alla precisione della corsa
   (0.005 mm sulla nostra unità). Va confermata premendo a fondo un tasto (~4 mm).
 - Indice del tasto Fn (65): da confermare con *Impostazioni → Diagnostica*.
-- Lettura del keymap (`0x8A`), macro, livello Fn, polling rate, debounce,
-  colori per tasto, modalità gamepad: non verificati, mostrati come "In arrivo".
+- Lettura del keymap (`0x8A`), macro, livello Fn,
+  modalità gamepad: non verificati, mostrati come "In arrivo".

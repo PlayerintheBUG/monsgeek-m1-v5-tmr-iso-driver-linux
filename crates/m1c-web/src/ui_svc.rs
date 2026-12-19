@@ -534,9 +534,9 @@ mod tests {
     #[test]
     fn opcode_fuori_whitelist_bloccato_in_query_e_set() {
         // query e set passano entrambi da gate_frame (ui/API.md: il verdetto
-        // vale per entrambi). 0x7F = FACTORY_RESET (denylist), 0x03 = SET non
-        // verificato (fuori whitelist).
-        for frame in [vec![0x7F, 0x55, 0xAA, 0x55, 0xAA], vec![0x03, 0x00]] {
+        // vale per entrambi). 0x7F = FACTORY_RESET (denylist), 0x17 = SET non
+        // gestito dal V501 (fuori whitelist), 0x8C con immagine fuori range.
+        for frame in [vec![0x7F, 0x55, 0xAA, 0x55, 0xAA], vec![0x17, 0x00], vec![0x8C, 9, 0xFF, 0]] {
             assert!(
                 matches!(gate_frame(&frame), Gate::Blocked(_, _)),
                 "{frame:02x?} doveva essere bloccato"

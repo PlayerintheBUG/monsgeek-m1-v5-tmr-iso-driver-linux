@@ -259,8 +259,9 @@ pub fn denylist(frame: &[u8]) -> Option<&'static str> {
         Some(0x1E) => Some("SET_MAGNETISM_MAX_CAL 0x1E (scrittura calibrazione Hall)"),
         Some(0xEC) => Some("POKE 0xEC (scrittura memoria, solo firmware patchato)"),
         Some(0x30) | Some(0x31) => Some("boot OLED 0x30/0x31 (modelli con display)"),
-        // Upload schermo: scritture flash multi-pacchetto, la M1 non ha display.
-        Some(0x0C) | Some(0x12) => Some("upload screen 0x0C/0x12 (flash multi-pacchetto)"),
+        // Upload GIF/schermo: scritture flash multi-pacchetto, la M1 non ha display.
+        // (0x0C, immagine utente per tasto, è ammesso con `validate_userpic`.)
+        Some(0x12) => Some("upload GIF 0x12 (flash multi-pacchetto)"),
         _ => None,
     }
 }
@@ -307,7 +308,9 @@ pub enum WriteVerdict {
 ///     elementi con stride `frame[4]*56`) in un buffer LED in RAM e setta il
 ///     bit 0x20 del flag di redraw — solo RAM, nessuna flash; il 0x8C ne è la
 ///     lettura. È ciò che la webapp aspetta per concludere l'editor luci
-///     custom (senza risposta resta in please wait e i colori non si applicano).
+///     custom. CORREZIONE 2026-12-19: il commento sopra è impreciso. 0x0C con
+///     pagina 6 + flag "ultimo" fa salvare la pagina flash 0x0802F800 (vedi
+///     `validate_userpic`, che ne limita i campi).
 const SET_VERIFIED: &[u8] = &[0x1B, 0x65, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F];
 
 /// `0x07` SET_LEDPARAM e `0x08` SET_SLEDPARAM (luci laterali): parametri LED
@@ -347,6 +350,22 @@ const SET_KEYMAP: &[u8] = &[0x0A];
 /// nessuna flash — come per 0x07/0x08, sbloccato per i profili della webapp.
 const SET_PROFILE: &[u8] = &[0x04];
 
+/// Impostazioni della tastiera (2026-12-19, handler V501 disassemblati dal
+/// dispatcher config `0x08013CC6`; il buffer del frame ha 2 byte di header,
+/// quindi `frame[k]` = `[r4 + 2 + k]`). Tutti scrivono solo nel blocco config
+/// in RAM (`0x2000C064`) e alzano il flag di salvataggio (`0x200000F8 |= 4`):
+///   - `0x03` SET_REPORT: `frame[2]` → `cfg[2]` (indice polling 0..6);
+///   - `0x06` SET_DEBOUNCE: `frame[1]` → `cfg[9]`;
+///   - `0x09` SET_KBOPTION: `frame[1]` → bit 1–2 di `cfg[4]` (sistema),
+///     `frame[2]` → bit 0 di `cfg[5]` (indice Fn), `frame[3]` → `cfg[0xE3]`
+///     (anti-pressione accidentale), `frame[4]` → `cfg[0xE5]` (RT stab /25),
+///     `frame[5]` → bit 3 di `cfg[4]` (scambio WASD/frecce);
+///   - `0x11` SET_SLEEPTIME: `frame[1..=2]` → `cfg[0x14..=0x15]`, quattro u16 da
+///     `frame[8..16]` → `cfg[0x16/0x1A/0x18/0x1C]` (simmetrico al GET 0x91).
+/// Nessun controllo di range nel firmware: li fa `validate_settings`.
+/// `0x17` (Auto OS) non ha un ramo nel dispatcher V501: non ammesso.
+const SET_SETTINGS: &[u8] = &[0x03, 0x06, 0x09, 0x11];
+
 /// Opcode aggiuntivi ammessi via `M1C_WEB_ALLOW_EXTRA="0x03,0x66"`: per i test
 /// controllati di un opcode nuovo senza ricompilare (resta tutto loggato).
 /// Letto a ogni verdict: le scritture sono rare e così i test restano indipendenti.
@@ -372,6 +391,9 @@ pub fn write_verdict(frame: &[u8]) -> WriteVerdict {
     if let Some(reason) = validate_multi_magnetism(frame) {
         return WriteVerdict::Malformed(reason);
     }
+    if let Some(reason) = validate_userpic(frame).or_else(|| validate_settings(frame)) {
+        return WriteVerdict::Malformed(reason);
+    }
     let cmd = match frame.first() {
         Some(0x00) => frame.get(1).copied(),
         Some(&c) => Some(c),
@@ -383,6 +405,7 @@ pub fn write_verdict(frame: &[u8]) -> WriteVerdict {
                 || SET_KEYMAP.contains(&c)
                 || SET_LED_LIGHTING.contains(&c)
                 || SET_PROFILE.contains(&c)
+                || SET_SETTINGS.contains(&c)
                 || QUERY_SEEN.contains(&c)
                 || extra_allowed().contains(&c) =>
         {
@@ -413,6 +436,77 @@ pub fn write_verdict(frame: &[u8]) -> WriteVerdict {
 /// mentre manda pagine 4 a zero (10/12 22:02, 11/12 21:29: significato non
 /// chiarito, forse posizioni non popolate) e pagine zero per gli altri sub:
 /// per non rompere la webapp il blocco è limitato a idx <= 3 e a sub 0/1.
+pub fn validate_userpic(frame: &[u8]) -> Option<&'static str> {
+    let body = strip_report_id(frame);
+    match body.first() {
+        // SET_USERPIC 0x0C (handler 0x0801413C, salvataggio 0x08014478).
+        // `[1]`=immagine `[2]`=0xFF (blocco) `[3]`=pagina `[4]`=lunghezza
+        // `[5]`=ultimo `[8..]`=RGB. Il firmware copia `[4]` byte in un buffer
+        // RAM a `pagina*56` senza limiti e, con pagina 6 + ultimo, riscrive la
+        // pagina flash 0x0802F800 (2 KiB, 5 immagini × 384 B) ricopiando
+        // 384 B a `immagine*384` in un buffer sullo stack di 2 KiB: immagine
+        // >= 5 = overflow dello stack. La modalità per tasto singolo (`[2]` !=
+        // 0xFF) ha lo stesso problema con l'indice: non la ammettiamo.
+        Some(0x0C) => {
+            if body.len() < 8 {
+                return Some("0x0C: frame troppo corto");
+            }
+            let (pic, mode, page, len, last) = (body[1], body[2], body[3], body[4] as usize, body[5]);
+            if pic > 4 {
+                return Some("0x0C: immagine > 4 (overflow dello stack nel firmware)");
+            }
+            if mode != 0xFF {
+                return Some("0x0C: solo la scrittura a blocchi (byte 2 = 0xFF) è ammessa");
+            }
+            if page > 6 || len == 0 || len > 56 || page as usize * 56 + len > 384 {
+                return Some("0x0C: pagina/lunghezza fuori dai 384 byte dell'immagine");
+            }
+            if last > 1 || (last == 1 && page != 6) {
+                return Some("0x0C: flag 'ultimo' ammesso solo sulla pagina 6");
+            }
+            if body.len() < 8 + len {
+                return Some("0x0C: payload più corto della lunghezza dichiarata");
+            }
+            None
+        }
+        // GET_USERPIC 0x8C (handler 0x080141A8): legge 64 B dalla flash a
+        // 0x0802F800 + immagine*384 + pagina*64 (o 3 B per tasto): con indici
+        // alti legge oltre la fine della flash (0x08040000) → hard fault.
+        Some(0x8C) => {
+            let pic = body.get(1).copied().unwrap_or(0);
+            let mode = body.get(2).copied().unwrap_or(0);
+            let page = body.get(3).copied().unwrap_or(0);
+            if pic > 4 || mode != 0xFF || page > 5 {
+                return Some("0x8C: solo lettura a blocchi, immagine 0..4, pagina 0..5");
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Range delle impostazioni (vedi `SET_SETTINGS`): il firmware non li controlla.
+pub fn validate_settings(frame: &[u8]) -> Option<&'static str> {
+    let body = strip_report_id(frame);
+    let b = |i: usize| body.get(i).copied().unwrap_or(0);
+    match body.first() {
+        Some(0x03) if b(1) != 0 || b(2) > 6 => Some("0x03: indice polling 0..6 (byte 1 = 0)"),
+        Some(0x06) if b(1) > 10 => Some("0x06: debounce 0..10"),
+        Some(0x09) if b(1) > 3 || b(2) > 1 || b(3) > 1 || b(4) > 5 || b(5) > 1 => {
+            Some("0x09: opzioni fuori range (sistema 0..3, Fn 0..1, anti-pressione 0..1, RT stab 0..5, WASD 0..1)")
+        }
+        Some(0x11) => {
+            let u16_at = |i: usize| u16::from(b(i)) | (u16::from(b(i + 1)) << 8);
+            if [8, 10, 12, 14].iter().any(|&i| u16_at(i) > 18 * 60 * 60) {
+                Some("0x11: tempi di spegnimento oltre 18 h")
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 pub fn validate_multi_magnetism(frame: &[u8]) -> Option<&'static str> {
     let body = strip_report_id(frame);
     if body.first() != Some(&0x65) {
@@ -499,7 +593,7 @@ mod tests {
         let mut fr = vec![0x7F_u8; 64];
         fr[1] = 0x01;
         assert!(denylist(&fr).is_some());
-        for cmd in [0xAC_u8, 0x1C, 0x1E, 0xEC, 0x30, 0x31, 0x0C, 0x12] {
+        for cmd in [0xAC_u8, 0x1C, 0x1E, 0xEC, 0x30, 0x31, 0x12] {
             let mut frame = vec![0_u8; 64];
             frame[0] = cmd;
             assert!(denylist(&frame).is_some(), "{cmd:#04x} doveva essere bloccato");
@@ -589,7 +683,7 @@ mod tests {
         std::env::set_var("M1C_WEB_ALLOW_EXTRA", "0x66");
         assert_eq!(write_verdict(&[0x66, 0x00]), WriteVerdict::Allowed);
         assert_eq!(write_verdict(&[0x00, 0x66, 0x01]), WriteVerdict::Allowed);
-        assert_eq!(write_verdict(&[0x03, 0x00]), WriteVerdict::OutsideWhitelist);
+        assert_eq!(write_verdict(&[0x17, 0x00]), WriteVerdict::OutsideWhitelist);
         // 0x04 SET_PROFILE è in whitelist dal 2026-12-11 (profili webapp);
         // 0x05 resta fuori.
         assert_eq!(write_verdict(&[0x04, 0x00]), WriteVerdict::Allowed);
@@ -713,5 +807,52 @@ mod tests {
         assert!(contents.contains("\"dir\":\"send\""));
         assert!(contents.contains("\"cmd\":\"0x8f GET_USB_VERSION\""));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn userpic_solo_frame_sicuri() {
+        let frame = |pic: u8, mode: u8, page: u8, len: u8, last: u8| {
+            let mut f = vec![0_u8; 64];
+            f[..6].copy_from_slice(&[0x0C, pic, mode, page, len, last]);
+            f
+        };
+        assert_eq!(write_verdict(&frame(0, 0xFF, 0, 56, 0)), WriteVerdict::Allowed);
+        assert_eq!(write_verdict(&frame(4, 0xFF, 6, 42, 1)), WriteVerdict::Allowed);
+        for bad in [
+            frame(5, 0xFF, 0, 56, 0),  // immagine fuori range
+            frame(0, 3, 0, 3, 0),      // modalità per tasto singolo
+            frame(0, 0xFF, 7, 56, 0),  // pagina oltre
+            frame(0, 0xFF, 6, 56, 1),  // 6*56+56 > 384
+            frame(0, 0xFF, 2, 0, 0),   // lunghezza zero
+            frame(0, 0xFF, 3, 56, 1),  // 'ultimo' non sulla pagina 6
+        ] {
+            assert!(matches!(write_verdict(&bad), WriteVerdict::Malformed(_)), "{:?}", &bad[..6]);
+        }
+        // forma con report id
+        let mut rid = vec![0_u8];
+        rid.extend_from_slice(&frame(1, 0xFF, 6, 42, 1));
+        assert_eq!(write_verdict(&rid), WriteVerdict::Allowed);
+        // lettura 0x8C
+        assert_eq!(write_verdict(&[0x8C, 0, 0xFF, 5]), WriteVerdict::Allowed);
+        assert!(matches!(write_verdict(&[0x8C, 9, 0xFF, 0]), WriteVerdict::Malformed(_)));
+        assert!(matches!(write_verdict(&[0x8C, 0, 0xFF, 6]), WriteVerdict::Malformed(_)));
+        assert!(matches!(write_verdict(&[0x8C, 0, 3, 0]), WriteVerdict::Malformed(_)));
+    }
+
+    #[test]
+    fn impostazioni_con_range() {
+        assert_eq!(write_verdict(&[0x03, 0, 3]), WriteVerdict::Allowed);
+        assert!(matches!(write_verdict(&[0x03, 0, 7]), WriteVerdict::Malformed(_)));
+        assert_eq!(write_verdict(&[0x06, 5]), WriteVerdict::Allowed);
+        assert!(matches!(write_verdict(&[0x06, 11]), WriteVerdict::Malformed(_)));
+        assert_eq!(write_verdict(&[0x09, 1, 0, 1, 2, 1]), WriteVerdict::Allowed);
+        assert!(matches!(write_verdict(&[0x09, 4, 0, 0, 0, 0]), WriteVerdict::Malformed(_)));
+        assert!(matches!(write_verdict(&[0x09, 0, 0, 0, 6, 0]), WriteVerdict::Malformed(_)));
+        let mut sleep = vec![0x11_u8, 0, 0, 0, 0, 0, 0, 0, 0x78, 0, 0x78, 0, 0x0C, 3, 0x0C, 3];
+        assert_eq!(write_verdict(&sleep), WriteVerdict::Allowed);
+        sleep[9] = 0xFF; // 65400 s
+        assert!(matches!(write_verdict(&sleep), WriteVerdict::Malformed(_)));
+        // Auto OS 0x17: nessun ramo nel firmware V501, resta fuori whitelist.
+        assert_eq!(write_verdict(&[0x17, 1]), WriteVerdict::OutsideWhitelist);
     }
 }

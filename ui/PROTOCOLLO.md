@@ -130,16 +130,40 @@ catturato: Caps → A = `00 04 00 00`). Le altre codifiche (combinazioni, media,
 mouse, macro, Fn) sono **fase 2**: senza `0x8A` la UI non può leggere il keymap
 attuale e mostra quello di fabbrica più le modifiche fatte da lei stessa.
 
-## Altre impostazioni (lettura sola nella fase 1)
+## Impostazioni (lettura [R], scrittura [W] dal 2026-12-19)
 
-| Comando | Risposta |
+| Comando | Lettura / scrittura |
 |---|---|
-| GET_REPORT `0x83` [R] | `resp[2]`: 0 → 8000 Hz, 1 → 4000, 2 → 2000, 3 → 1000, 4 → 500, 5 → 250, 6 → 125 |
-| GET_DEBOUNCE `0x86` [R] | `resp[1]` |
-| GET_KBOPTION `0x89` [R] | `resp[1]` sistema (0 win, 1 mac, 2 ios, 3 android), `resp[2]` indice Fn, `resp[3]` anti-pressione accidentale, `resp[4]×25` RT stab (se > 5 → 0), `resp[5]==1` scambio WASD/frecce |
-| GET_SLEEPTIME `0x91` [R] | u16 LE: `[8]` BT, `[10]` 2.4G, `[12]` deep BT, `[14]` deep 2.4G (secondi) |
-| GET_AUTOOS `0x97` [R] | `resp[1] == 1` |
+| GET_REPORT `0x83` [R] · SET_REPORT `0x03` [W] | `[2]` indice: 0 → 8000 Hz, 1 → 4000, 2 → 2000, 3 → 1000, 4 → 500, 5 → 250, 6 → 125. SET `[0x03, 0, indice]` |
+| GET_DEBOUNCE `0x86` [R] · SET_DEBOUNCE `0x06` [W] | `[1]` valore (il driver ammette 0..10) |
+| GET_KBOPTION `0x89` [R] · SET_KBOPTION `0x09` [W] | `[1]` sistema (0 win, 1 mac, 2 ios, 3 android), `[2]` indice Fn (0..1), `[3]` anti-pressione accidentale, `[4]` RT stab /25 (0..5), `[5]` scambio WASD/frecce. Stesse posizioni in lettura e scrittura |
+| GET_SLEEPTIME `0x91` [R] · SET_SLEEPTIME `0x11` [W] | `[1]`,`[2]` campi non documentati (riscritti tali e quali); u16 LE `[8]` BT, `[10]` 2.4G, `[12]` deep BT, `[14]` deep 2.4G, secondi (max 18 h) |
+| GET_AUTOOS `0x97` [R] | `resp[1] == 1`. Il SET `0x17` non ha un ramo nel dispatcher V501: [X] |
 
-Le relative scritture (`0x03`, `0x06`, `0x09`, `0x11`, `0x17`), le macro
-(`0x0B`/`0x8B`), il layer Fn (`0x10`/`0x90`), la modalità gamepad
-(`0x1D`/`0x9D`) e i colori per tasto sono [X]: fase 2.
+Verifica (V501, dispatcher config `0x08013CC6`, buffer con 2 byte di header
+quindi `frame[k]` = `[r4+2+k]`): ogni handler copia i byte nel blocco config in
+RAM `0x2000C064` e alza il flag di salvataggio `0x200000F8 |= 4`, senza alcun
+controllo di range: i limiti li applica `traffic::validate_settings`.
+
+## Immagine utente: colori per tasto (`0x8C` [R], `0x0C` [W])
+
+Le 5 immagini della modalità luce 13 (`option` 0..4) stanno in **una** pagina
+flash da 2 KiB a `0x0802F800`, 384 B ciascuna (126 tasti × RGB, indice
+firmware = indice matrice). Non dipendono dal profilo.
+
+| Frame | Significato |
+|---|---|
+| `[0x8C, img, 0xFF, pagina]` | legge 64 B a `0x0802F800 + img*384 + pagina*64`; 6 pagine = immagine intera |
+| `[0x0C, img, 0xFF, pagina, len, ultimo, 0, ck, RGB…]` | pagine 0..5 da 56 B, pagina 6 da 42 B con `ultimo = 1` |
+
+Handler `0x0801413C`: copia `len` byte nel buffer RAM a `pagina*56` e, con la
+pagina 6 e `ultimo`, imposta il flag `0x40`; il task `0x08014478` rilegge la
+pagina flash in un buffer di 2 KiB **sullo stack**, ci copia i 384 B a
+`img*384`, cancella e riscrive la pagina. Nessun controllo su `img`, `pagina` e
+`len`: immagine ≥ 5 = stack overflow, indici alti in lettura = lettura oltre la
+fine della flash. Per questo `traffic::validate_userpic` ammette solo `img`
+0..4, la forma a blocchi (`0xFF`), pagine/lunghezze dentro i 384 B e `ultimo`
+solo sulla pagina 6 (stesso controllo sulla lettura `0x8C`).
+
+Macro (`0x0B`/`0x8B`), layer Fn (`0x10`/`0x90`), modalità gamepad
+(`0x1D`/`0x9D`) e lettura del keymap restano [X].

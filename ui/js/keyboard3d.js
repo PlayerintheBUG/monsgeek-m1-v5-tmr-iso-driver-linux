@@ -309,6 +309,12 @@ export class Keyboard3D {
   setOverlay(mode) { this.overlay = mode; this.refreshStatic(); }
   setLedPreview(on) { this.ledPreview = on; }
 
+  /**
+   * Mostra l'immagine utente `pic` (0..4) sui tasti a prescindere dalla
+   * modalità luce attiva (editor dei colori per tasto); null = segue i LED.
+   */
+  setUserPicPreview(pic) { this.userPicPreview = Number.isInteger(pic) ? pic : null; }
+
   resize() {
     const w = this.container.clientWidth; const h = this.container.clientHeight;
     if (!w || !h) return;
@@ -435,7 +441,17 @@ export class Keyboard3D {
       // Colore: LED simulato o vista a colori.
       let intensity;
       if (this.overlay === 'led') {
-        intensity = this.ledPreview ? ledColorAt(e, index, time, led, this.pressFx, now, e.color) : 0;
+        const pic = this.userPicPreview ?? (led?.mode === 13 ? (led.option ?? 0) : null);
+        if (pic !== null && this.ledPreview) {
+          // Immagine utente: colori reali letti dalla tastiera (0x8C) + bozza.
+          const c = s.userPicColor(pic, index);
+          e.color.set(c ?? '#000000');
+          const lum = Math.max(e.color.r, e.color.g, e.color.b);
+          const bright = this.userPicPreview !== null ? 1 : (led?.bright ?? 4) / 4;
+          intensity = lum > 0.01 ? bright : 0;
+        } else {
+          intensity = this.ledPreview ? ledColorAt(e, index, time, led, this.pressFx, now, e.color) : 0;
+        }
         if (!this.ledPreview) e.color.set(0x000000);
       } else {
         e.color.copy(e.overlayColor ?? new THREE.Color(0x30363f));
@@ -634,7 +650,6 @@ function ledColorAt(e, index, time, led, pressFx, now, out) {
       k = Math.min(1, 0.02 + pressedAgo * (0.6 + speed));
       break;
     }
-    case 13: out.set('#00c8c8'); k = 0.6; break; // immagine utente: colori per tasto non leggibili
     default: base(); k = 0.5;
   }
   return Math.max(0, Math.min(1, k * bright));

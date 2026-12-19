@@ -187,7 +187,7 @@ test("decKbOption e decSleepTime", () => {
 
   // u16 LE a [8] BT=60, [10] 2.4G=112, [12] deep BT=300, [14] deep 2.4G=0
   const st = decSleepTime(hex("91000000000000003C0070002C010000"));
-  assert.deepEqual(st, { bt: 60, wireless24g: 112, deepBt: 300, deepWireless24g: 0 });
+  assert.deepEqual(st, { b1: 0, b2: 0, bt: 60, wireless24g: 112, deepBt: 300, deepWireless24g: 0 });
 });
 
 test("decMagnetism sub 0 (u16 LE / m) con pagina reale", () => {
@@ -428,4 +428,43 @@ test("buildKeyChanges: errori", () => {
   assert.throws(() => buildKeyChanges([{ index: 14, field: "mode", value: { mode: "nope", rt: true } }], 200), /modo tasto/);
   assert.throws(() => buildKeyChanges("no", 200), /array/);
   assert.deepEqual(buildKeyChanges([], 200), []);
+});
+
+// --- immagine utente e impostazioni (2026-12-19) ---
+import * as PX from "../js/protocol.js";
+
+test("userpic: lettura reale (gradiente viola) e scrittura in 7 pagine", () => {
+  const page0 = "e58affbd35ff9400f57000d64800a824004de58affbd35ff9400f57000d64800a824004de58affbd35ff9400f57000d64800a824004de58affbd35ff9400f570";
+  const bytes = [...Buffer.from(page0, "hex"), ...new Array(320).fill(0)];
+  const c = PX.decUserPic(bytes);
+  assert.equal(c[0], "#e58aff");
+  assert.equal(c[5], "#24004d");
+  assert.equal(c.length, 128);
+  const q = PX.qUserPic(0);
+  assert.equal(q.length, 6);
+  assert.deepEqual(q[5].frame, [0x8C, 0, 0xFF, 5]);
+  const frames = PX.sUserPic(2, c);
+  assert.equal(frames.length, 7);
+  for (const [p, f] of frames.entries()) {
+    assert.equal(f.frame.length, 64);
+    assert.deepEqual(f.frame.slice(0, 6), [0x0C, 2, 0xFF, p, p === 6 ? 42 : 56, p === 6 ? 1 : 0]);
+    assert.equal(f.frame[7], 0, "byte 7 riservato al checksum");
+  }
+  assert.deepEqual(frames[0].frame.slice(8, 11), [0xe5, 0x8a, 0xff]);
+  assert.throws(() => PX.qUserPic(5));
+  assert.throws(() => PX.sUserPic(5, c));
+});
+
+test("impostazioni: frame e limiti", () => {
+  assert.deepEqual(PX.sReportRate(1000).frame, [0x03, 0, 3]);
+  assert.throws(() => PX.sReportRate(300));
+  assert.deepEqual(PX.sDebounce(4).frame, [0x06, 4]);
+  assert.throws(() => PX.sDebounce(11));
+  assert.deepEqual(PX.sKbOption({ os: 1, fnIndex: 0, antiMistouch: true, rtStab: 50, wasdSwap: true }).frame, [0x09, 1, 0, 1, 2, 1]);
+  assert.throws(() => PX.sKbOption({ os: 0, fnIndex: 0, rtStab: 30 }));
+  const real = Buffer.from("910000000000006e780078000c030c03", "hex");
+  const sl = PX.decSleepTime([...real, ...new Array(48).fill(0)]);
+  assert.deepEqual(sl, { b1: 0, b2: 0, bt: 120, wireless24g: 120, deepBt: 780, deepWireless24g: 780 });
+  assert.deepEqual(PX.sSleepTime(sl).frame, [0x11, 0, 0, 0, 0, 0, 0, 0, 0x78, 0, 0x78, 0, 0x0c, 3, 0x0c, 3]);
+  assert.throws(() => PX.sSleepTime({ ...sl, bt: 70000 }));
 });

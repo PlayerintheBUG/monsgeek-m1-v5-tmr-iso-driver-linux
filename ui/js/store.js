@@ -45,7 +45,7 @@ export class Store {
 
     this.info = null; // { deviceId, fw, multiplier, precision, gamepad }
     this.profile = 0;
-    this.device = { keys: {}, led: null, settings: {}, keymap: {} };
+    this.device = { keys: {}, led: null, settings: {}, keymap: {}, userPics: [] };
     this.draft = this.emptyDraft();
     this.undoStack = [];
     this.redoStack = [];
@@ -110,6 +110,7 @@ export class Store {
       this.profile = P.decProfile(await this.api.send(P.qProfile()));
       await this.loadProfileData();
       await this.loadSettings();
+      await this.loadUserPics();
     } finally {
       this.loading = false;
       this.emit('status');
@@ -150,6 +151,21 @@ export class Store {
     this.device.settings = s;
   }
 
+  /**
+   * Immagini utente (colori per tasto): 5 immagini in un'unica pagina flash,
+   * non legate al profilo. `pics` = indici da rileggere (default tutti).
+   */
+  async loadUserPics(pics = [0, 1, 2, 3, 4]) {
+    for (const pic of pics) {
+      try {
+        this.device.userPics[pic] = P.decUserPic(await this.api.queryAll(P.qUserPic(pic)));
+      } catch (e) {
+        console.warn(`immagine utente ${pic} non letta`, e);
+        this.device.userPics[pic] ??= null;
+      }
+    }
+  }
+
   // ------------------------------------------------------- profondità live
   onDepth(m) {
     if (!this.info) return;
@@ -167,7 +183,7 @@ export class Store {
   }
 
   // ---------------------------------------------------------------- bozza
-  emptyDraft() { return { keys: {}, led: null, keymap: {} }; }
+  emptyDraft() { return { keys: {}, led: null, keymap: {}, userPics: {}, settings: {} }; }
 
   /** Valore effettivo di un campo per-tasto. */
   keyValue(index, field) {
@@ -184,6 +200,22 @@ export class Store {
   get led() { return this.draft.led ?? this.device.led; }
 
   keymapValue(index) { return this.draft.keymap[index] ?? this.device.keymap[index]; }
+
+  /** Colore effettivo (bozza ?? letto) del tasto `index` nell'immagine `pic`. */
+  userPicColor(pic, index) {
+    return this.draft.userPics[pic]?.[index] ?? this.device.userPics[pic]?.[index] ?? null;
+  }
+
+  /** Immagine completa effettiva (128 colori) o null se non letta. */
+  userPic(pic) {
+    const dev = this.device.userPics[pic];
+    if (!dev) return null;
+    const d = this.draft.userPics[pic] ?? {};
+    return dev.map((c, i) => d[i] ?? c);
+  }
+
+  /** Impostazione effettiva: reportRate, debounce, kbOption {...}, sleep {...}. */
+  setting(name) { return this.draft.settings[name] ?? this.device.settings[name] ?? null; }
 
   snapshot() { return clone(this.draft); }
 
@@ -224,6 +256,31 @@ export class Store {
     this.pushHistory();
     const next = { ...this.led, ...patch };
     this.draft.led = same(next, this.device.led) ? null : next;
+    this.changed();
+  }
+
+  /**
+   * Colori per tasto in bozza. `colors`: un "#rrggbb" per tutti gli `indices`
+   * oppure una funzione (index) => "#rrggbb" (gradienti, riempimenti).
+   */
+  setUserPicColors(pic, indices, colors) {
+    if (!this.device.userPics[pic]) return;
+    this.pushHistory();
+    const d = (this.draft.userPics[pic] ??= {});
+    for (const i of indices) {
+      const c = (typeof colors === 'function' ? colors(i) : colors)?.toLowerCase();
+      if (!c) continue;
+      if (this.device.userPics[pic][i] === c) delete d[i]; else d[i] = c;
+    }
+    if (!Object.keys(d).length) delete this.draft.userPics[pic];
+    this.changed();
+  }
+
+  /** Impostazione in bozza (oggetto intero per kbOption e sleep). */
+  setSetting(name, value) {
+    this.pushHistory();
+    if (same(value, this.device.settings[name])) delete this.draft.settings[name];
+    else this.draft.settings[name] = clone(value);
     this.changed();
   }
 
@@ -272,6 +329,13 @@ export class Store {
     }
     for (const [i, hid] of Object.entries(this.draft.keymap)) {
       out.push({ kind: 'keymap', index: Number(i), from: this.device.keymap[i], to: hid });
+    }
+    for (const [pic, colors] of Object.entries(this.draft.userPics)) {
+      const n = Object.entries(colors).filter(([i, c]) => this.device.userPics[pic]?.[i] !== c).length;
+      if (n) out.push({ kind: 'userpic', pic: Number(pic), keys: n });
+    }
+    for (const [name, value] of Object.entries(this.draft.settings)) {
+      if (!same(value, this.device.settings[name])) out.push({ kind: 'setting', name, from: this.device.settings[name], to: value });
     }
     return out;
   }
@@ -347,6 +411,9 @@ export class Store {
       const ledFrame = ledChange ? P.sLedParam(ledChange.to) : null;
       const keymapFrames = changes.filter((c) => c.kind === 'keymap')
         .map((c) => P.sKeymapKey(this.profile, 0, c.index, c.to));
+      const picChanges = changes.filter((c) => c.kind === 'userpic');
+      const picFrames = picChanges.flatMap((c) => P.sUserPic(c.pic, this.userPic(c.pic)));
+      const settingFrames = changes.filter((c) => c.kind === 'setting').map((c) => SETTING_ENCODERS[c.name](c.to));
 
       // 1. per-tasto (0x65): un solo gruppo, commit sull'ultimo frame.
       for (const frame of keyFrames) { await this.api.send(frame); written++; }
@@ -355,7 +422,15 @@ export class Store {
       if (ledFrame) { await this.api.send(ledFrame); written++; }
       // 3. keymap (0x0A) per singolo tasto, layer 0 del profilo attivo
       for (const frame of keymapFrames) { await this.api.send(frame); written++; }
-      // 4. rilettura e confronto
+      // 4. immagini utente (0x0C): 7 pagine, l'ultima fa salvare in flash
+      for (const frame of picFrames) { await this.api.send(frame); written++; }
+      if (picFrames.length) await sleep(SETTLE_AFTER_COMMIT_MS);
+      // 5. impostazioni (0x03/0x06/0x09/0x11)
+      for (const frame of settingFrames) { await this.api.send(frame); written++; }
+      if (settingFrames.length) await sleep(SETTLE_AFTER_COMMIT_MS);
+      // 6. rilettura e confronto
+      const expectPics = Object.fromEntries(picChanges.map((c) => [c.pic, this.userPic(c.pic)]));
+      const expectSettings = clone(this.draft.settings);
       const expectKeys = clone(this.draft.keys);
       const expectLed = clone(this.draft.led);
       const expectKeymap = clone(this.draft.keymap);
@@ -370,12 +445,26 @@ export class Store {
       if (expectLed && !ledSame(expectLed, this.device.led)) {
         mismatches.push({ field: 'led', expected: expectLed, got: this.device.led });
       }
+      if (picChanges.length) await this.loadUserPics(picChanges.map((c) => c.pic));
+      for (const [pic, colors] of Object.entries(expectPics)) {
+        const got = this.device.userPics[pic];
+        const bad = colors.filter((c, i) => i < P.USERPIC_KEYS && got?.[i] !== c).length;
+        if (bad) mismatches.push({ field: 'userpic', pic: Number(pic), keys: bad, expected: colors, got });
+      }
+      if (Object.keys(expectSettings).length) await this.loadSettings();
+      for (const [name, value] of Object.entries(expectSettings)) {
+        if (!same(this.device.settings[name], value)) mismatches.push({ field: 'setting', name, expected: value, got: this.device.settings[name] });
+      }
       // Il keymap non si può rileggere: lo teniamo come "applicato" localmente.
       for (const [i, hid] of Object.entries(expectKeymap)) this.device.keymap[i] = hid;
       this.draft = this.emptyDraft();
       for (const mm of mismatches) {
         if (mm.index !== undefined) (this.draft.keys[mm.index] ??= {})[mm.field] = mm.expected;
         else if (mm.field === 'led') this.draft.led = mm.expected;
+        else if (mm.field === 'setting') this.draft.settings[mm.name] = mm.expected;
+        else if (mm.field === 'userpic') {
+          this.draft.userPics[mm.pic] = Object.fromEntries(mm.expected.map((c, i) => [i, c]).filter(([i, c]) => mm.got?.[i] !== c));
+        }
       }
       this.undoStack = [];
       this.redoStack = [];
@@ -413,6 +502,15 @@ export class Store {
 }
 
 export const MIXED = Symbol('mixed');
+
+/** Impostazione → frame (protocol.js). */
+const SETTING_ENCODERS = {
+  reportRate: (v) => P.sReportRate(v),
+  debounce: (v) => P.sDebounce(v),
+  kbOption: (v) => P.sKbOption(v),
+  sleep: (v) => P.sSleepTime(v),
+};
+export const EDITABLE_SETTINGS = Object.keys(SETTING_ENCODERS);
 
 function nearlySame(a, b) {
   if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) < 0.006;

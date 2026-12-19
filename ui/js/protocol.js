@@ -30,6 +30,12 @@ export const OP = {
   GET_KBOPTION: 0x89,
   GET_SLEEPTIME: 0x91,
   GET_AUTOOS: 0x97,
+  SET_REPORT: 0x03,
+  SET_DEBOUNCE: 0x06,
+  SET_KBOPTION: 0x09,
+  SET_SLEEPTIME: 0x11,
+  SET_USERPIC: 0x0C,
+  GET_USERPIC: 0x8C,
 };
 
 export const SUB = {
@@ -328,6 +334,9 @@ export function decSleepTime(r) {
   needBytes(r, 16, "decSleepTime");
   const u16 = (i) => r[i] | (r[i + 1] << 8);
   return {
+    // byte 1 e 2: campi non documentati, riscritti tali e quali da sSleepTime
+    b1: r[1],
+    b2: r[2],
     bt: u16(8),
     wireless24g: u16(10),
     deepBt: u16(12),
@@ -647,4 +656,85 @@ export function buildKeyChanges(changes, multiplier) {
 
   const last = entries.length - 1;
   return entries.map((e, i) => sKeyValue(e.sub, e.index, e.value, i === last, multiplier));
+}
+
+// ---------------------------------------------------------------------------
+// Immagine utente per tasto (0x8C lettura, 0x0C scrittura) — PROTOCOLLO.md
+// ---------------------------------------------------------------------------
+
+export const USERPIC_COUNT = 5; // immagini 0..4 (option della modalita' 13)
+export const USERPIC_KEYS = 126; // 126 tasti x 3 byte = 378 byte utili
+const USERPIC_PAGE = 56;
+
+/** 6 query da 64 byte: concatenate danno i 384 byte dell'immagine `pic`. */
+export function qUserPic(pic) {
+  assertInt("immagine", pic, 0, USERPIC_COUNT - 1);
+  return Array.from({ length: 6 }, (_, page) => query(OP.GET_USERPIC, pic, 0xFF, page));
+}
+
+/** 384 byte (o piu') -> 128 colori "#rrggbb" per indice firmware. */
+export function decUserPic(bytes) {
+  needBytes(bytes, USERPIC_KEYS * 3, "decUserPic");
+  return Array.from({ length: 128 }, (_, i) => (i < USERPIC_KEYS
+    ? rgbToHex(bytes[i * 3], bytes[i * 3 + 1], bytes[i * 3 + 2])
+    : "#000000"));
+}
+
+/**
+ * 7 frame SET_USERPIC per l'immagine `pic`: pagine da 56 byte (l'ultima da
+ * 42, con flag "ultimo" che fa salvare la pagina in flash).
+ * `colors`: array (indice firmware -> "#rrggbb"); assenti = nero.
+ */
+export function sUserPic(pic, colors) {
+  assertInt("immagine", pic, 0, USERPIC_COUNT - 1);
+  if (!Array.isArray(colors)) throw new Error("sUserPic: colors deve essere un array");
+  const data = new Array(USERPIC_KEYS * 3).fill(0);
+  for (let i = 0; i < USERPIC_KEYS; i++) {
+    if (colors[i] == null) continue;
+    const [r, g, b] = parseRgb(colors[i]);
+    data[i * 3] = r; data[i * 3 + 1] = g; data[i * 3 + 2] = b;
+  }
+  const frames = [];
+  for (let page = 0; page < 7; page++) {
+    const chunk = data.slice(page * USERPIC_PAGE, (page + 1) * USERPIC_PAGE);
+    const len = chunk.length;
+    while (chunk.length < USERPIC_PAGE) chunk.push(0);
+    // [1]=immagine [2]=0xFF blocco [3]=pagina [4]=lunghezza [5]=ultimo [6]=0 [7]=checksum
+    frames.push(setFrame(OP.SET_USERPIC, [pic, 0xFF, page, len, page === 6 ? 1 : 0, 0, 0, ...chunk], "bit7"));
+  }
+  return frames;
+}
+
+// ---------------------------------------------------------------------------
+// Impostazioni (0x03, 0x06, 0x09, 0x11) — handler V501 verificati
+// ---------------------------------------------------------------------------
+
+export const DEBOUNCE_MAX = 10;
+export const SLEEP_MAX_S = 18 * 60 * 60;
+
+export function sReportRate(hz) {
+  const i = REPORT_RATES.indexOf(hz);
+  if (i < 0) throw new Error(`polling rate non supportato: ${hz}`);
+  return setFrame(OP.SET_REPORT, [0, i], "bit7");
+}
+
+export function sDebounce(v) {
+  return setFrame(OP.SET_DEBOUNCE, [assertInt("debounce", v, 0, DEBOUNCE_MAX)], "bit7");
+}
+
+export function sKbOption({ os, fnIndex, antiMistouch, rtStab, wasdSwap } = {}) {
+  assertInt("os", os, 0, 3);
+  assertInt("fnIndex", fnIndex, 0, 1);
+  if (!Number.isInteger(rtStab) || rtStab < 0 || rtStab > 125 || rtStab % 25 !== 0) {
+    throw new Error(`rtStab deve essere 0, 25, 50, 75, 100 o 125, ricevuto: ${rtStab}`);
+  }
+  return setFrame(OP.SET_KBOPTION, [os, fnIndex, antiMistouch ? 1 : 0, rtStab / 25, wasdSwap ? 1 : 0], "bit7");
+}
+
+export function sSleepTime({ b1 = 0, b2 = 0, bt, wireless24g, deepBt, deepWireless24g } = {}) {
+  assertInt("b1", b1, 0, 255);
+  assertInt("b2", b2, 0, 255);
+  const u16 = (name, v) => { assertInt(name, v, 0, SLEEP_MAX_S); return [v & 0xFF, v >> 8]; };
+  return setFrame(OP.SET_SLEEPTIME, [b1, b2, 0, 0, 0, 0, 0,
+    ...u16("bt", bt), ...u16("wireless24g", wireless24g), ...u16("deepBt", deepBt), ...u16("deepWireless24g", deepWireless24g)], "bit7");
 }

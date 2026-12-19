@@ -97,3 +97,30 @@ test('annulla/ripeti', () => {
   store.redo();
   assert.equal(store.keyValue(14, 'travel'), 1.5);
 });
+
+test('immagine utente: 7 frame 0x0C con immagine completa, verifica dopo rilettura', async () => {
+  const { store, sent } = fakeStore();
+  store.device.userPics = [new Array(128).fill('#000000')];
+  store.loadUserPics = async (pics) => { for (const p of pics) store.device.userPics[p] = store.userPic(p); };
+  store.setUserPicColors(0, [0, 6], '#E58AFF');
+  assert.equal(store.dirtyCount(), 1);
+  const r = await store.apply();
+  assert.equal(r.ok, true);
+  const f = sent.filter((c) => c.op === 'set' && c.frame[0] === 0x0C);
+  assert.equal(f.length, 7);
+  assert.deepEqual(f[0].frame.slice(8, 11), [0xe5, 0x8a, 0xff]);   // indice 0
+  assert.deepEqual(f[0].frame.slice(26, 29), [0xe5, 0x8a, 0xff]);  // indice 6
+  assert.equal(f[6].frame[5], 1);
+});
+
+test('impostazioni: frame dal valore effettivo, rilettura confrontata', async () => {
+  const { store, sent } = fakeStore();
+  store.device.settings = { reportRate: 8000, debounce: 0, kbOption: { os: 0, fnIndex: 0, antiMistouch: false, rtStab: 0, wasdSwap: false } };
+  store.loadSettings = async () => { store.device.settings = { ...store.device.settings, ...structuredClone(store.draft.settings) }; };
+  store.setSetting('reportRate', 1000);
+  store.setSetting('kbOption', { ...store.setting('kbOption'), wasdSwap: true });
+  const r = await store.apply();
+  assert.equal(r.ok, true);
+  const frames = sent.filter((c) => c.op === 'set').map((c) => c.frame);
+  assert.deepEqual(frames, [[0x03, 0, 3], [0x09, 0, 0, 0, 0, 1]]);
+});

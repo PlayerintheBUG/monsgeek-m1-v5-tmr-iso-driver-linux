@@ -126,6 +126,16 @@ function renderAccent() {
   let c = '#22d3ee';
   const lm = led && P.LIGHT_MODES.find((m) => m.id === led.mode);
   if (lm?.color && led.colorKind !== 'rainbow' && led.rgb) c = led.rgb;
+  if (led?.mode === 13) {
+    // immagine utente: accento = colore più luminoso dell'immagine attiva
+    const pic = store.userPic(led.option ?? 0) ?? [];
+    let best = 0;
+    for (const x of pic) {
+      const v = [1, 3, 5].map((i) => parseInt(x.slice(i, i + 2), 16));
+      const lumX = Math.max(...v);
+      if (lumX > best) { best = lumX; c = x; }
+    }
+  }
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
   const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
   // colori troppo scuri non leggibili come accento: ciano di default
