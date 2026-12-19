@@ -1,0 +1,103 @@
+// Client WebSocket verso m1c-web (contratto in ui/API.md).
+//
+// - request(msg): invia {op, ...} con un id e risolve con la risposta.
+// - send(cmd): scorciatoia per gli oggetti {op, frame, checksum} di protocol.js.
+// - on('device' | 'depth' | 'open' | 'close', fn): eventi.
+// Riconnessione automatica con backoff; le richieste in volo alla caduta
+// della connessione vengono rifiutate.
+
+const RECONNECT_MIN = 500;
+const RECONNECT_MAX = 5000;
+const REQUEST_TIMEOUT = 4000;
+
+export class Api {
+  constructor(url = `ws://${location.host}/ws`) {
+    this.url = url;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.listeners = new Map();
+    this.backoff = RECONNECT_MIN;
+    this.ws = null;
+    this.open = false;
+    this.wantDepth = false;
+    this.connect();
+  }
+
+  on(event, fn) {
+    if (!this.listeners.has(event)) this.listeners.set(event, new Set());
+    this.listeners.get(event).add(fn);
+    return () => this.listeners.get(event).delete(fn);
+  }
+
+  emit(event, data) {
+    for (const fn of this.listeners.get(event) ?? []) {
+      try { fn(data); } catch (e) { console.error(`listener ${event}`, e); }
+    }
+  }
+
+  connect() {
+    const ws = new WebSocket(this.url);
+    this.ws = ws;
+    ws.onopen = () => {
+      this.open = true;
+      this.backoff = RECONNECT_MIN;
+      this.emit('open');
+      if (this.wantDepth) this.request({ op: 'depth_stream', on: true }).catch(() => {});
+    };
+    ws.onclose = () => {
+      const wasOpen = this.open;
+      this.open = false;
+      for (const [, p] of this.pending) p.reject(new Error('connessione al driver persa'));
+      this.pending.clear();
+      if (wasOpen) this.emit('close');
+      setTimeout(() => this.connect(), this.backoff);
+      this.backoff = Math.min(this.backoff * 2, RECONNECT_MAX);
+    };
+    ws.onmessage = (e) => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (m.ev) { this.emit(m.ev, m); return; }
+      const p = this.pending.get(m.id);
+      if (!p) return;
+      this.pending.delete(m.id);
+      clearTimeout(p.timer);
+      if (m.ok) p.resolve(m);
+      else {
+        const err = new Error(m.error || 'errore sconosciuto');
+        err.blocked = !!m.blocked;
+        p.reject(err);
+      }
+    };
+  }
+
+  request(msg) {
+    if (!this.open) return Promise.reject(new Error('driver non raggiungibile'));
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error('il driver non ha risposto in tempo'));
+      }, REQUEST_TIMEOUT);
+      this.pending.set(id, { resolve, reject, timer });
+      this.ws.send(JSON.stringify({ ...msg, id }));
+    });
+  }
+
+  /** Esegue un comando di protocol.js; per le query ritorna i 64 byte. */
+  async send(cmd) {
+    const r = await this.request(cmd);
+    return cmd.op === 'query' ? r.data : true;
+  }
+
+  /** Esegue in sequenza un elenco di query e concatena le risposte. */
+  async queryAll(cmds) {
+    const out = [];
+    for (const c of cmds) out.push(...(await this.send(c)));
+    return out;
+  }
+
+  async setDepthStream(on) {
+    this.wantDepth = on;
+    if (this.open) await this.request({ op: 'depth_stream', on });
+  }
+}

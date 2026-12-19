@@ -93,6 +93,22 @@ in una cartella locale configurabile con `WEBAPP_DIR`, servita su
 - **Discovery**: la tastiera può essere staccata/riattaccata; il driver la
   riprende da sola.
 
+## 3b. Nuova interfaccia (`ui/`, porta 8090)
+
+Dal 2026-12-19 `m1c-web` serve anche una UI propria (sostituisce la webapp
+ufficiale, che resta in `~/monsgeek-tool/monsgeek-webapp-portable` con il suo
+servizio disattivato): file statici da `ui/` e un WebSocket JSON `/ws`
+(contratto in `ui/API.md`). Il backend è volutamente sottile:
+
+- `query` → `OwnerCmd::Transact` (send + attesa 20 ms + read nello stesso turno
+  della mailbox: a +0 ms il firmware restituisce ancora il buffer precedente);
+- `set` → `send_report`; entrambi passano da `traffic::write_verdict`;
+- eventi `device` e `depth` (KeyDepth dal transport, coalescati ogni 16 ms);
+  quando l'ultimo client chiude, il backend spegne il report (`0x1B 0`).
+- stesse difese Host/Origin dei servizi gRPC, `Cache-Control: no-cache`.
+
+La codifica dei comandi sta in `ui/js/protocol.js` (vedi `ui/PROTOCOLLO.md`).
+
 ## 4. Limiti noti
 
 - **Conflitto hidraw con la GUI only-dich** (nota Q3): GUI e driver si

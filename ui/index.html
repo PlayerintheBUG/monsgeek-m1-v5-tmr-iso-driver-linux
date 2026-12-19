@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>M1 V5 TMR — Configuratore</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='8' width='26' height='16' rx='4' fill='%23161a20' stroke='%2322d3ee' stroke-width='2'/%3E%3Crect x='8' y='13' width='4' height='3' rx='1' fill='%2322d3ee'/%3E%3Crect x='14' y='13' width='4' height='3' rx='1' fill='%2322d3ee'/%3E%3Crect x='20' y='13' width='4' height='3' rx='1' fill='%2322d3ee'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/app.css">
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="8" width="26" height="16" rx="4"/><rect class="k" x="8" y="13" width="4" height="3" rx="1"/><rect class="k" x="14" y="13" width="4" height="3" rx="1"/><rect class="k" x="20" y="13" width="4" height="3" rx="1"/></svg>
+      <div>
+        <div class="brand-title" data-i18n="app.title"></div>
+        <div class="brand-sub" data-i18n="app.subtitle"></div>
+      </div>
+    </div>
+    <div class="status" id="status"><span class="dot"></span><span class="label"></span></div>
+
+    <nav class="tabs" id="tabs" role="tablist">
+      <button role="tab" data-tab="keys" data-i18n="tab.keys"></button>
+      <button role="tab" data-tab="performance" data-i18n="tab.performance"></button>
+      <button role="tab" data-tab="lights" data-i18n="tab.lights"></button>
+      <button role="tab" data-tab="profiles" data-i18n="tab.profiles"></button>
+      <button role="tab" data-tab="settings" data-i18n="tab.settings"></button>
+    </nav>
+
+    <div class="topbar-right">
+      <div class="profiles-mini" id="profilesMini"></div>
+      <div class="draftbar" id="draftbar">
+        <span class="draft-count" id="draftCount"></span>
+        <button class="icon" id="undoBtn" disabled data-i18n-title="draft.undo" aria-label="undo">
+          <svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>
+        </button>
+        <button class="icon" id="redoBtn" disabled data-i18n-title="draft.redo" aria-label="redo">
+          <svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></svg>
+        </button>
+        <button class="icon" id="discardBtn" disabled data-i18n-title="draft.discard" aria-label="discard">
+          <svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/></svg>
+        </button>
+        <button class="primary" id="applyBtn" data-i18n="draft.apply" disabled></button>
+      </div>
+      <button class="lang" id="langBtn" aria-label="language"></button>
+    </div>
+  </header>
+
+  <main>
+    <section class="stage">
+      <div class="kb" id="kb"></div>
+      <div class="stage-toolbar">
+        <div class="segmented" id="viewSeg">
+          <span class="seg-label" data-i18n="view.label"></span>
+          <button data-view="led" data-i18n="view.led"></button>
+          <button data-view="travel" data-i18n="view.travel"></button>
+          <button data-view="mode" data-i18n="view.mode"></button>
+          <button data-view="rt" data-i18n="view.rt"></button>
+        </div>
+        <label class="toggle small"><input type="checkbox" id="ledPreview" checked><span></span><em data-i18n="view.ledPreview"></em></label>
+        <button class="icon" id="resetView" data-i18n-title="view.reset" aria-label="reset view">
+          <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
+        </button>
+      </div>
+      <div class="stage-selection" id="selChip">
+        <span id="selCount"></span>
+        <button class="link" id="selAll" data-i18n="sel.all"></button>
+        <button class="link" id="selClear" data-i18n="sel.clear"></button>
+      </div>
+      <div class="stage-hint" data-i18n="view.hint"></div>
+      <div class="stage-empty" id="stageEmpty"></div>
+    </section>
+
+    <section class="lower">
+      <div class="panel" id="panel" role="tabpanel"></div>
+      <aside class="inspector" id="inspector"></aside>
+    </section>
+  </main>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

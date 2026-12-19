@@ -18,8 +18,15 @@ use tracing::{debug, info, warn};
 
 use crate::traffic::{self, TrafficLog};
 
-/// Intervallo del polling di salute mentre si è connessi (~40 × 50 ms).
-const HEALTH_POLL: Duration = Duration::from_millis(50);
+/// Timeout di attesa sulla mailbox: 5 ms. Era 50 ms, troppi per la vista
+/// live delle profondità; ora gli eventi vendor sono drenati con try_recv a
+/// ogni giro della mailbox.
+const MAILBOX_POLL: Duration = Duration::from_millis(5);
+/// Intervallo del controllo di salute (~2 s), misurato con `Instant` e
+/// indipendente dai risvegli della mailbox (che ora sono ogni 5 ms).
+const HEALTH_EVERY: Duration = Duration::from_secs(2);
+/// Attesa tra send e read in `Transact` (vedi il commento nel ramo Transact).
+const QUERY_DELAY: Duration = Duration::from_millis(20);
 /// Pausa tra un tentativo di discovery e il successivo.
 const RETRY_EVERY: Duration = Duration::from_secs(2);
 /// Finestra di correlazione send→read sul percorso driver (come hid_svc).
@@ -64,6 +71,15 @@ pub enum OwnerCmd {
     ReadReport {
         reply: tokio::sync::oneshot::Sender<Result<Vec<u8>, String>>,
     },
+    /// Transazione atomica: send + flush + read NELLO STESSO turno della
+    /// mailbox (nessun altro comando può infilarsi in mezzo). Serve alle
+    /// query della nuova UI (`op: "query"` di ui/API.md).
+    Transact {
+        cmd: u8,
+        data: Vec<u8>,
+        checksum: ChecksumType,
+        reply: tokio::sync::oneshot::Sender<Result<Vec<u8>, String>>,
+    },
 }
 
 /// Handle clonabile verso l'owner task.
@@ -71,6 +87,9 @@ pub enum OwnerCmd {
 pub struct DeviceOwner {
     tx: mpsc::Sender<OwnerCmd>,
     events: broadcast::Sender<OwnerEvent>,
+    /// Eventi di profondità tasto `(indice, depth_raw)`, per la vista live
+    /// della nuova UI. Capacità alta: il firmware può mandare a 1 kHz.
+    depth: broadcast::Sender<(u8, u16)>,
 }
 
 impl DeviceOwner {
@@ -78,17 +97,24 @@ impl DeviceOwner {
     pub fn spawn(traffic: TrafficLog) -> Self {
         let (tx, rx) = mpsc::channel::<OwnerCmd>();
         let (events, _) = broadcast::channel(16);
+        let (depth, _) = broadcast::channel(4096);
         let ev = events.clone();
+        let dp = depth.clone();
         std::thread::Builder::new()
             .name("m1c-web-owner".into())
-            .spawn(move || run(rx, ev, traffic))
+            .spawn(move || run(rx, ev, dp, traffic))
             .expect("spawn owner thread");
-        Self { tx, events }
+        Self { tx, events, depth }
     }
 
     /// Iscriversi agli eventi connesso/disconnesso.
     pub fn subscribe(&self) -> broadcast::Receiver<OwnerEvent> {
         self.events.subscribe()
+    }
+
+    /// Iscriversi agli eventi di profondità tasto `(indice, depth_raw)`.
+    pub fn subscribe_depth(&self) -> broadcast::Receiver<(u8, u16)> {
+        self.depth.subscribe()
     }
 
     /// Lista dispositivi corrente (vuota se la tastiera non è connessa).
@@ -122,12 +148,28 @@ impl DeviceOwner {
             .map_err(|_| "owner offline".to_string())?;
         rrx.await.map_err(|_| "owner offline".to_string())?
     }
+
+    /// Transazione atomica send + flush + read: la risposta alla query è letta
+    /// nello stesso turno della mailbox del send, senza altri comandi in mezzo.
+    pub async fn transact(
+        &self,
+        cmd: u8,
+        data: Vec<u8>,
+        checksum: ChecksumType,
+    ) -> Result<Vec<u8>, String> {
+        let (rtx, rrx) = tokio::sync::oneshot::channel();
+        self.tx
+            .send(OwnerCmd::Transact { cmd, data, checksum, reply: rtx })
+            .map_err(|_| "owner offline".to_string())?;
+        rrx.await.map_err(|_| "owner offline".to_string())?
+    }
 }
 
 /// Ciclo di vita dell'owner: ricerca → connesso → (scollegata) → ricerca…
 fn run(
     rx: mpsc::Receiver<OwnerCmd>,
     events: broadcast::Sender<OwnerEvent>,
+    depth: broadcast::Sender<(u8, u16)>,
     traffic: TrafficLog,
 ) {
     loop {
@@ -144,6 +186,9 @@ fn run(
                         let _ = reply.send(Err("tastiera non connessa".into()));
                     }
                     Ok(OwnerCmd::ReadReport { reply }) => {
+                        let _ = reply.send(Err("tastiera non connessa".into()));
+                    }
+                    Ok(OwnerCmd::Transact { reply, .. }) => {
                         let _ = reply.send(Err("tastiera non connessa".into()));
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -165,15 +210,21 @@ fn run(
         let _ = events.send(OwnerEvent::Connected(entry.clone()));
 
         // ---- fase connessa: mailbox + polling di salute ogni ~2 s
-        let mut ticks: u32 = 0;
         let mut gone = false;
+        // Eventi del transport (profondità tasti e altri vendor event): il
+        // receiver viene drenato con try_recv a ogni giro della mailbox, così
+        // il live della UI non aspetta il timeout.
+        let mut vendor_events = transport.subscribe_events();
+        // Ultimo controllo di salute, misurato col clock (la mailbox si
+        // risveglia ora ogni 5 ms: i tick non sono più un contatore adatto).
+        let mut last_health = Instant::now();
         // istanza hidapi riusata per i check di salute (vedi keyboard_alive);
         // None = la creazione è fallita: si salta il check, come prima
         let mut health_api: Option<hidapi::HidApi> = hidapi::HidApi::new().ok();
         // Ultimo send del percorso driver, per correlare il read successivo.
         let mut last_send: Option<(Vec<u8>, Instant)> = None;
         while !gone {
-            match rx.recv_timeout(HEALTH_POLL) {
+            match rx.recv_timeout(MAILBOX_POLL) {
                 Ok(OwnerCmd::Snapshot(reply)) => {
                     let _ = reply.send(vec![entry.clone()]);
                 }
@@ -247,15 +298,98 @@ fn run(
                     }
                     let _ = reply.send(res);
                 }
+                Ok(OwnerCmd::Transact { cmd, data, checksum, reply }) => {
+                    let mut frame = Vec::with_capacity(data.len() + 1);
+                    frame.push(cmd);
+                    frame.extend_from_slice(&data);
+                    // send + flush, con lo stesso logging di SendReport
+                    let sent = transport
+                        .send_report(cmd, &data, checksum)
+                        .and_then(|_| transport.send_flush())
+                        .map_err(|e| e.to_string());
+                    if let Err(e) = &sent {
+                        traffic.log(
+                            "driver_send",
+                            &entry.path_key,
+                            &frame,
+                            Some(format!("errore: {e}")),
+                        );
+                        let _ = reply.send(Err(e.clone()));
+                    } else {
+                        traffic.log("driver_send", &entry.path_key, &frame, None);
+                        last_send = Some((frame.clone(), Instant::now()));
+                        // Il firmware prepara la risposta nel buffer EP0 in
+                        // qualche ms: letto subito dopo il send restituisce
+                        // ancora il contenuto precedente (misurato il
+                        // 2026-12-19 con 0xE5: a +0 ms dati vecchi, a +20 ms
+                        // dati corretti per ogni sub/pagina).
+                        std::thread::sleep(QUERY_DELAY);
+                        // read-back atomico: lo logs come driver_correlate,
+                        // il send è di appena (stesso turno della mailbox)
+                        let res = transport.read_report().map_err(|e| e.to_string());
+                        match &res {
+                            Ok(data) => {
+                                let ep = traffic::equal_prefix(&frame, data);
+                                traffic.log_with(
+                                    "driver_correlate",
+                                    &entry.path_key,
+                                    data,
+                                    Some("read-back atomico di transact (query UI)".into()),
+                                    vec![
+                                        ("sent", traffic::render_hex(&frame)),
+                                        ("equal_prefix", ep.to_string()),
+                                    ],
+                                );
+                                last_send = None;
+                            }
+                            Err(e) => {
+                                traffic.log(
+                                    "driver_read",
+                                    &entry.path_key,
+                                    &[],
+                                    Some(format!("errore: {e}")),
+                                );
+                            }
+                        }
+                        let _ = reply.send(res);
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
 
-            ticks = ticks.wrapping_add(1);
-            // Salute solo ogni 40 tick (~2 s): `keyboard_alive` ri-enumera
-            // tutti i device HID via udev e non deve girare a ogni sveglia
-            // della mailbox (era il colpevole del ~20% di CPU costante).
-            if ticks % 40 == 0 {
+            // Inoltra gli eventi vendor disponibili (KeyDepth per la vista
+            // live): try_recv svuota il canale senza bloqueo.
+            if let Some(rx_events) = vendor_events.as_mut() {
+                loop {
+                    match rx_events.try_recv() {
+                        Ok(ev) => {
+                            if let m1c_transport::VendorEvent::KeyDepth {
+                                key_index,
+                                depth_raw,
+                            } = ev.event
+                            {
+                                let _ = depth.send((key_index, depth_raw));
+                            }
+                        }
+                        // Lagged: gli eventi persi si ignorano, si riparte da
+                        // quelli successivi.
+                        Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                        // Closed: il transport non manda più eventi.
+                        Err(broadcast::error::TryRecvError::Closed) => {
+                            vendor_events = None;
+                            break;
+                        }
+                        Err(broadcast::error::TryRecvError::Empty) => break,
+                    }
+                }
+            }
+
+            // Salute solo ogni ~2 s: `keyboard_alive` ri-enumera tutti i
+            // device HID via udev e non deve girare a ogni risveglio della
+            // mailbox (era il colpevole del ~20% di CPU costante).
+            if last_health.elapsed() >= HEALTH_EVERY {
+                last_health = Instant::now();
                 let alive = match health_api.as_mut() {
                     Some(api) => keyboard_alive(&transport, api),
                     None => true, // come prima: senza enumerazione non si dichiara la disconnessione

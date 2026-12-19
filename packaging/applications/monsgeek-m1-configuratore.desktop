@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=MonsGeek M1 — Configuratore
+GenericName=Keyboard configuration
+Comment=Configura la MonsGeek M1 V5 TMR: tastiera 3D con profondità live, corse, Rapid Trigger, luci, profili
+Exec=/home/mattia/Scrivania/monsgeek-driver/scripts/apri-ui.sh
+Icon=input-keyboard
+Categories=Utility;Settings;HardwareSettings;
+Keywords=monsgeek;akko;m1;tastiera;keyboard;rgb;luci;profili;keymap;rapid trigger;
+Terminal=false
+StartupNotify=true
+StartupWMClass=m1-configuratore
