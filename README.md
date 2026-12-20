@@ -1,136 +1,169 @@
 # monsgeek-driver
 
-**Linux driver for the MonsGeek M1 V5 TMR keyboard** (Hall-effect magnetic switches, USB `38ee:0040`, firmware V501).
-Two parts: a Rust HID library, and a local gRPC-Web server that lets the
-**official MonsGeek web configurator run offline on Linux**, with no Windows
-helper and no vendor driver.
+**Linux driver and configurator for the MonsGeek M1 V5 TMR keyboard**
+(TMR/Hall-effect magnetic switches, USB `38ee:0040`, firmware V501).
 
-> 🇮🇹 Driver Linux per la tastiera MonsGeek M1 V5 TMR: una libreria HID in Rust e
-> un server locale che fa funzionare la webapp di configurazione ufficiale
-> **offline**, senza driver vendor né Windows. Documentazione in italiano sotto.
+- A **new local web configurator** (`http://127.0.0.1:8090`) with a live 3D
+  keyboard: per-key travel and Rapid Trigger, key modes, remapping, Fn layer,
+  macros, lighting, profiles and guided travel calibration.
+- A **driver** (`m1c-web`, Rust) that talks to the keyboard over hidraw and
+  checks every write before it reaches the firmware.
+- It can also run the **official MonsGeek web configurator offline** on Linux,
+  with no Windows helper and no vendor driver.
 
-Progetto indipendente e sperimentale, **non affiliato né approvato da MonsGeek/Akko**.
-Usalo a tuo rischio (vedi [Sicurezza](#sicurezza-della-tastiera)).
+Independent, experimental project, **not affiliated with or endorsed by
+MonsGeek/Akko**. Use it at your own risk (see [Keyboard safety](#keyboard-safety)).
 
-## Cosa fa
+## Screenshots
 
-- **Webapp ufficiale offline** su `http://127.0.0.1:8088`: `m1c-web` risponde
-  alle porte che la webapp si aspetta (`3814` driver, `6015` handshake IoT,
-  `3838` HID) e traduce le sue richieste in feature report HID reali.
-- Funziona anche con la **webapp ufficiale online** `https://app.monsgeek.com`
-  (non con `web.monsgeek.com`): il browser la carica da HTTPS e parla con il
-  driver locale su `127.0.0.1`. Avvia solo il driver (`m1c-web`), senza la
-  copia offline. Per ammettere altre origini: `M1C_WEB_EXTRA_ORIGINS`.
-- Funzionano end-to-end sul V501: **profili, remap dei tasti, profondità di
-  attuazione per-tasto, luci** (effetti ed editor custom per-tasto).
-- **Libreria `m1c-transport`**: discovery hidapi, transport (USB cablato,
-  dongle 2.4 GHz, BLE), costruttori/parser del protocollo vendor, stream di
-  profondità in tempo reale. È usata anche da
-  [onlydich](https://github.com/PlayerintheBUG/onlydich) (tastiera → controller
-  virtuale).
-- **Riconnessione automatica** se stacchi/riattacchi la tastiera.
+| | |
+|---|---|
+| ![Performance: per-key travel, Rapid Trigger and dead zones](docs/screenshots/performance.png) | ![Keys: remap, Fn layer, media, mouse, combos, macros](docs/screenshots/keys.png) |
+| **Performance** — per-key actuation, Rapid Trigger, dead zones, key modes, live depth | **Keys** — remap on the base layer, the Fn layer or DKS/Mod-Tap steps |
+| ![Macros: list, editor and recorder](docs/screenshots/macros.png) | ![Lighting: effects, per-key colors and reactive modes](docs/screenshots/lighting.png) |
+| **Macros** — 50 macros, recorder with timings, assign to keys | **Lighting** — effects, per-key user pictures, music and screen-color modes |
+| ![Profiles: switch, export, import, copy](docs/screenshots/profiles.png) | ![Calibration: guided travel calibration](docs/screenshots/calibration.png) |
+| **Profiles** — 4 on-board profiles, export/import to a local file, copy | **Calibration** — guided rest/full-press calibration with per-key progress |
 
-Non ancora coperti: macro e DKS (nessun comando mappato), rilettura della
-keymap, aggiornamenti firmware (volutamente vietati).
+## Features
 
-## Requisiti
+**Performance and keys**
+- Per-key actuation point, Rapid Trigger press/release sensitivity, top and
+  bottom dead zones, read back from the keyboard after every Apply.
+- Key modes: Normal, DKS, Mod-Tap, Toggle (hold/tap), Snap Tap.
+- Live key depth on the 3D model and in a per-key travel graph.
 
-- Linux con hidraw e permessi sul device (regola udev per `38ee:0040`, o gruppo `input`)
-- Rust stabile, `protoc` e le librerie di sviluppo `libudev`/`hidapi` per compilare
-- La webapp ufficiale MonsGeek **salvata da te in locale** (non è inclusa né
-  ridistribuita); il percorso si passa con `WEBAPP_DIR`, e deve contenere un
-  `serve.py` che la serve su `127.0.0.1:8088`
+**Remapping**
+- Any key on the base layer, on the **Fn layer** (Windows or Mac table) or on
+  the **DKS / Mod-Tap / Toggle steps**.
+- Keyboard keys, media keys, mouse buttons/wheel/movement, system functions
+  (profile switch, sleep, lock screen…), **combos of up to 3 keys**, macros
+  (repeat / start-stop / while held), or disable.
 
-## Compilazione e avvio
+**Macros** — the 50 on-board macros: recorder from the browser with timings,
+editable delays and repeat count, space indicator (256 bytes per macro).
+
+**Lighting** — all on-board effects, speed, brightness and colors, 5 per-key
+user pictures with a brush editor, and two **reactive modes computed by the
+driver**: music (audio spectrum from PulseAudio/PipeWire) and screen color
+(PipeWire ScreenCast portal). They keep running when the browser is closed.
+
+**Profiles** — 4 on-board profiles, export/import of the active profile to a
+local JSON file (travel, modes, lighting, keymap with steps, used macros), copy
+to another profile. No cloud.
+
+**Calibration** — guided travel calibration (rest, then full press of every key)
+run by the driver in a safe order, with a mandatory backup of the readable
+values first. Details: [`ui/CALIBRAZIONE-E-SWITCH.md`](ui/CALIBRAZIONE-E-SWITCH.md).
+
+**Everything else** — draft model with undo/redo (nothing is written until
+*Apply*), polling rate, sleep timer and keyboard options, Italian and English UI,
+automatic reconnection when the keyboard is unplugged and plugged back in.
+
+## Requirements
+
+- Linux with hidraw access to the device (udev rule for `38ee:0040`, or the
+  `input` group)
+- Stable Rust, `protoc`, and the development packages for `libudev`/`hidapi`
+- For the reactive lighting modes (on by default, Cargo features `music` and
+  `screen`): `libpulse`, `libpipewire-0.3` and `clang`. Build with
+  `--no-default-features` to leave them out.
+
+## Install (per user, no root)
+
+```bash
+git clone https://github.com/PlayerintheBUG/monsgeek-m1-v5-tmr-iso-driver-linux.git
+cd monsgeek-m1-v5-tmr-iso-driver-linux
+scripts/installa.sh
+```
+
+This builds the driver, installs it under `~/.local`, adds the
+**"MonsGeek M1 — Configuratore"** entry to the application menu and the
+`monsgeek-m1` command, and enables the user service `monsgeek-driver-web`
+(starts at login). Run it again after a `git pull`. To remove everything:
+`scripts/installa.sh --disinstalla`.
+
+Development:
 
 ```bash
 cargo build --release
-cargo test --workspace            # 76 test, non toccano la tastiera
-
-export WEBAPP_DIR=/percorso/di/monsgeek-webapp-portable   # la tua copia locale
-scripts/avvia-web.sh              # driver + webapp + browser
-scripts/avvia-web.sh status       # stato porte
-scripts/avvia-web.sh stop
+cargo test --workspace            # Rust tests, never touch the keyboard
+node --test ui/tests/             # UI tests (protocol encoders, draft/apply logic)
 ```
 
-Permanente (systemd utente, parte al login). **Adatta i percorsi in
-`ExecStart`/`WorkingDirectory`** dei file in `packaging/systemd/`:
-
-```bash
-mkdir -p ~/.config/systemd/user
-cp packaging/systemd/monsgeek-driver-*.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now monsgeek-driver-webapp.service
-journalctl --user -u monsgeek-driver-web -f
-```
-
-`packaging/applications/` contiene il lanciatore per il menu applicazioni.
-
-## Come funziona
+## How it works
 
 ```
-webapp ufficiale (8088) ──gRPC-Web──► m1c-web (3814 / 6015 / 3838)
-                                         │  whitelist + validazione + log
-                                         ▼
-                                   m1c-transport ──► hidraw ──► tastiera
+new UI (8090, HTTP + WebSocket) ─┐
+official web app (8088) ─gRPC-Web┤─► m1c-web ── whitelist + validation + log
+                                 │      │
+                                 │      ├─ reactive lighting (music / screen)
+                                 │      └─ calibration sequence
+                                 ▼
+                           m1c-transport ──► hidraw ──► keyboard
 ```
 
-| Crate | Ruolo |
+| Path | Role |
 |---|---|
-| `crates/m1c-transport` | Libreria HID: discovery, transport, protocollo vendor, stream di profondità |
-| `crates/m1c-web` | Server gRPC-Web: traduce le richieste della webapp in feature report |
+| `ui/` | New configurator: plain ES modules, no build step |
+| `crates/m1c-web` | Driver: serves the UI, WebSocket API, gRPC-Web for the official app, write filter |
+| `crates/m1c-transport` | HID library: discovery, transports, vendor protocol, depth stream |
 
-Dettagli: [`ARCHITETTURA.md`](ARCHITETTURA.md). Cronologia del progetto,
-whitelist e incidenti: [`WEBDRIVER-PLAN.md`](WEBDRIVER-PLAN.md). Il protocollo
-e il firmware sono documentati nel repo
+Protocol notes verified on firmware V501 (keymap, Fn layer, macros, lighting,
+calibration) are in [`ui/PROTOCOLLO.md`](ui/PROTOCOLLO.md); the architecture is
+in [`ARCHITETTURA.md`](ARCHITETTURA.md). Firmware and recovery documentation:
 [monsgeek-m1v5-recovery](https://github.com/PlayerintheBUG/monsgeek-m1v5-recovery).
+These documents are in Italian.
 
-## Sicurezza della tastiera
+### Official web app (optional)
 
-Il driver scrive nella configurazione della tastiera, e **alcune scritture
-finiscono in flash** (i SET con byte *commit* ≠ 0 vengono salvati in
-differita). Per questo:
+`m1c-web` also answers on the ports the official MonsGeek web app expects
+(`3814` driver, `6015` IoT handshake, `3838` HID). Save your own copy of the
+web app (it is not included), point `WEBAPP_DIR` at it and run
+`scripts/avvia-web.sh`; or open `https://app.monsgeek.com` while the driver is
+running. Extra origins: `M1C_WEB_EXTRA_ORIGINS`.
 
-- **Whitelist di opcode**: passano solo i comandi verificati sul V501; tutto
-  il resto viene rifiutato e registrato come `blocked`. La denylist blocca
-  sempre reset/boot (`0x7F`), cancellazione flash (`0xAC`), scrittura della
-  calibrazione Hall (`0x1C`/`0x1E`) e simili.
-- **Validazione di `0x65`** (profondità per-tasto): sub-comando noto, tasto
-  < 126, pagina < 10, niente pagine PRESS/LIFT 0–3 a zero (è il caso che nel
-  dicembre 2026 azzerò la corsa di 14 tasti durante un test).
-- **Rete**: solo loopback. Le richieste con `Origin` fuori allowlist
-  (`127.0.0.1:8088`, `localhost:8088`, `https://app.monsgeek.com`) ricevono 403,
-  come quelle con `Host` non di loopback (difesa dal DNS rebinding). Il
-  preflight CORS include il permesso Private Network Access per Chrome.
-- **Log**: ogni scrittura è registrata in `~/.cache/only-dich/web-traffic.jsonl`
-  (nessuna rotazione: contiene dati di configurazione, non condividerlo).
-- **L'eco-verify non è una conferma del firmware**: l'eco è il buffer di
-  staging USB e prova solo che il frame è arrivato. Per verificare davvero
-  rileggi la tabella (`0xE5`).
-- Mai flashare bootloader/IAP, mai scrivere la calibrazione, mai usare
-  "recalibrate" del driver vendor. Tieni un dump della flash prima di
-  sperimentare: procedure e strumenti nel repo di documentazione.
+## Keyboard safety
 
-Variabili d'ambiente (solo per test controllati): `M1C_WEB_UNSAFE=1` disattiva
-i blocchi, `M1C_WEB_ALLOW_EXTRA="0x03,…"` ammette opcode extra,
-`M1C_WEB_EXTRA_ORIGINS="https://…"` ammette altre origini web,
-`M1C_WEB_TRAFFIC_LOG` cambia il percorso del log.
+Some writes end up in the keyboard's flash, and the V501 firmware does not
+check most of its inputs. So every write goes through a filter in the driver:
 
-## Limiti noti
+- **Opcode whitelist**: only commands verified on V501 pass; everything else is
+  refused and logged. Reset/bootloader entry (`0x7F`), flash erase (`0xAC`) and
+  the raw calibration commands (`0x1C`/`0x1E`) are always blocked.
+- **Range checks** where the firmware has none: per-key settings, keymap and Fn
+  layer indices, macro index (a high index would overwrite the calibration),
+  user-picture and lighting-stream pages.
+- **Calibration** is only run by the driver, in the safe order: a stop without
+  its start would make the firmware save zeros. Each command is bound to the
+  current USB connection, and unplugging cancels the sequence.
+- **Read-back**: after Apply the UI reads the tables back; anything that does
+  not match stays in the draft.
+- **Network**: loopback only, with an Origin allowlist (403 otherwise) and a
+  loopback Host check (DNS-rebinding defense).
+- **Log**: every write is recorded in `~/.cache/only-dich/web-traffic.jsonl`
+  (it contains your configuration: do not share it).
 
-- **Un solo programma alla volta sull'hidraw vendor**: `m1c-web` e le GUI
-  basate su `m1c-transport` (onlydich) si contendono lo stesso device.
-- Il server mantiene due handle sullo stesso hidraw (porte 3814 e 3838), senza lock condiviso.
-- Tabella degli opcode di configurazione solo parziale; BLE non rifinito.
-- Testato solo su M1 V5 TMR ISO con firmware V501.
+Never flash another unit's bootloader or calibration. Keep a flash dump before
+experimenting: tools and procedures are in the recovery repository.
 
-## Licenza e provenienza
+Environment variables (controlled tests only): `M1C_WEB_UNSAFE=1` disables the
+filter, `M1C_WEB_ALLOW_EXTRA="0x03,…"` allows extra opcodes, `M1C_UI_PORT`
+changes the UI port, `M1C_WEB_TRAFFIC_LOG` changes the log path.
 
-**GPL-3.0** — vedi [`LICENSE`](LICENSE) e [`NOTICE`](NOTICE).
+## Known limits
 
-`crates/m1c-transport` è una copia adattata di
+- One program at a time on the vendor hidraw interface.
+- Tested only on the M1 V5 TMR ISO with firmware V501.
+- Not yet supported: switch type selection, gamepad mode, firmware updates
+  (deliberately blocked).
+
+## License and credits
+
+**GPL-3.0** — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+
+`crates/m1c-transport` and the reactive lighting module are adapted from
 [monsgeek-akko-linux](https://github.com/echtzeit-solutions/monsgeek-akko-linux)
-(GPL-3.0), e le modifiche restano GPL-3.0. La webapp ufficiale, i firmware e i
-dump di flash **non sono inclusi** in questo repository. I file `.proto`
-descrivono solo il formato sul filo che la webapp si aspetta, per
-interoperabilità.
+(GPL-3.0). The official web app, firmware and flash dumps are **not included**.
+The `.proto` files only describe the wire format the official web app expects,
+for interoperability.

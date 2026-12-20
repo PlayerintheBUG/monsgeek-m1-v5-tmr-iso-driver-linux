@@ -43,12 +43,18 @@ export class Store {
     this.driverOnline = false;
     this.loading = false;
     this.busy = false; // applicazione in corso
+    this.calibrating = false; // calibrazione della corsa in corso (pannello Calibrazione)
     this.lastError = null;
 
     this.info = null; // { deviceId, fw, multiplier, precision, gamepad }
     this.profile = 0;
     this.keymapRead = false;
-    this.device = { keys: {}, led: null, settings: {}, keymap: {}, userPics: [] };
+    this.fnRead = false;
+    this.macrosLoaded = false;
+    this.device = {
+      keys: {}, led: null, settings: {}, keymap: {}, keymapLayers: [{}, {}, {}, {}],
+      fn: { 0: {}, 1: {} }, macros: {}, userPics: [],
+    };
     this.draft = this.emptyDraft();
     this.undoStack = [];
     this.redoStack = [];
@@ -114,6 +120,7 @@ export class Store {
       await this.loadProfileData();
       await this.loadSettings();
       await this.loadUserPics();
+      await this.loadFn();
     } finally {
       this.loading = false;
       this.emit('status');
@@ -141,19 +148,79 @@ export class Store {
   }
 
   /**
-   * Keymap (layer 0) del profilo attivo via 0x8A: voci da 4 byte per indice.
-   * Se la lettura fallisce si ripiega sul keymap di fabbrica (keymapRead = false).
+   * Keymap del profilo attivo via 0x8A: 4 layer da 128 voci (4 byte).
+   * Layer 0 = funzione normale; i layer 1–3 contengono i tasti degli step di
+   * DKS (4), Mod-Tap (2) e Toggle (1) per i tasti in quelle modalità.
+   * Se la lettura del layer 0 fallisce si ripiega sul keymap di fabbrica.
    */
   async loadKeymap() {
+    const layers = [{}, {}, {}, {}];
     try {
       const entries = P.decKeymap(await this.api.queryAll(P.qKeymap(this.profile, 0)));
-      this.device.keymap = Object.fromEntries(entries.map((e, i) => [i, e]));
+      layers[0] = Object.fromEntries(entries.map((e, i) => [i, e]));
       this.keymapRead = true;
     } catch (e) {
       console.warn('keymap non letto: uso quello di fabbrica', e);
-      this.device.keymap = Object.fromEntries(MAGNETIC_KEYS.filter((k) => k.hid).map((k) => [k.index, P.keymapEntryForHid(k.hid)]));
+      layers[0] = Object.fromEntries(MAGNETIC_KEYS.filter((k) => k.hid).map((k) => [k.index, P.keymapEntryForHid(k.hid)]));
       this.keymapRead = false;
     }
+    if (this.keymapRead) {
+      for (let layer = 1; layer < 4; layer++) {
+        try {
+          const entries = P.decKeymap(await this.api.queryAll(P.qKeymap(this.profile, layer)));
+          layers[layer] = Object.fromEntries(entries.map((e, i) => [i, e]));
+        } catch (e) {
+          console.warn(`layer ${layer} del keymap non letto`, e);
+        }
+      }
+    }
+    this.device.keymapLayers = layers;
+    this.device.keymap = layers[0];
+  }
+
+  /**
+   * Layer Fn attivo: il firmware carica le tabelle Fn dal layer indicato
+   * dall'impostazione "indice Fn" (kbOption.fnIndex, bit 0) e dopo ogni
+   * salvataggio le ricarica da lì (V501 0x08012D14 / 0x080075C2).
+   */
+  fnLayer() { return (this.device.settings?.kbOption?.fnIndex ?? 0) & 1; }
+
+  /** Livello Fn (globale, non per profilo): sistema 0 (Windows) e 1 (Mac). */
+  async loadFn(systems = [0, 1]) {
+    try {
+      for (const sys of systems) {
+        const entries = P.decKeymap(await this.api.queryAll(P.qFnLayer(sys, this.fnLayer())));
+        this.device.fn[sys] = Object.fromEntries(entries.map((e, i) => [i, e]));
+      }
+      this.fnRead = true;
+    } catch (e) {
+      console.warn('livello Fn non letto', e);
+      this.fnRead = false;
+    }
+  }
+
+  /**
+   * Macro (globali): lettura su richiesta (pannello Macro, rilettura dopo
+   * Applica). Si leggono le pagine fino alla fine della macro.
+   */
+  async loadMacros(indices = Array.from({ length: P.MACRO_COUNT }, (_, i) => i)) {
+    for (const idx of indices) {
+      try {
+        const acc = [];
+        const frames = P.qMacro(idx);
+        let m = null;
+        for (const f of frames) {
+          acc.push(...(await this.api.send(f)));
+          m = P.decMacro(acc);
+          if (m.ended) break;
+        }
+        this.device.macros[idx] = { repeat: m.repeat, events: m.events };
+      } catch (e) {
+        console.warn(`macro ${idx} non letta`, e);
+      }
+    }
+    if (indices.length === P.MACRO_COUNT) this.macrosLoaded = true;
+    this.emit('change');
   }
 
   async loadSettings() {
@@ -201,7 +268,7 @@ export class Store {
   }
 
   // ---------------------------------------------------------------- bozza
-  emptyDraft() { return { keys: {}, led: null, keymap: {}, userPics: {}, settings: {} }; }
+  emptyDraft() { return { keys: {}, led: null, keymap: {}, fn: {}, macros: {}, userPics: {}, settings: {} }; }
 
   /** Valore effettivo di un campo per-tasto. */
   keyValue(index, field) {
@@ -217,13 +284,37 @@ export class Store {
 
   get led() { return this.draft.led ?? this.device.led; }
 
-  /** hid del tasto normale assegnato (bozza ?? letto), null per voci speciali. */
-  keymapValue(index) { return this.draft.keymap[index] ?? P.keymapEntryHid(this.device.keymap[index]); }
+  /** hid del tasto normale assegnato al layer 0 (bozza ?? letto), null per voci speciali. */
+  keymapValue(index) { return P.keymapEntryHid(this.keymapEntry(index, 0)); }
 
-  /** Voce effettiva da 4 byte (bozza ?? letta), o null se sconosciuta. */
-  keymapEntry(index) {
-    const d = this.draft.keymap[index];
-    return d !== undefined ? P.keymapEntryForHid(d) : (this.device.keymap[index] ?? null);
+  /** Voce effettiva da 4 byte (bozza ?? letta) di un layer del keymap, o null. */
+  keymapEntry(index, layer = 0) {
+    return this.draft.keymap[`${layer}:${index}`] ?? this.device.keymapLayers[layer]?.[index] ?? null;
+  }
+
+  /** Voce effettiva del livello Fn (sistema 0 Windows, 1 Mac). */
+  fnEntry(sys, index) {
+    return this.draft.fn[`${sys}:${index}`] ?? this.device.fn[sys]?.[index] ?? null;
+  }
+
+  /** Il tasto ha modifiche di keymap o livello Fn in bozza? */
+  isKeymapDirty(index) {
+    const suffix = `:${index}`;
+    return Object.keys(this.draft.keymap).some((k) => k.endsWith(suffix))
+      || Object.keys(this.draft.fn).some((k) => k.endsWith(suffix));
+  }
+
+  /** Macro effettiva { repeat, events } (bozza ?? letta), o null se non letta. */
+  macro(index) { return this.draft.macros[index] ?? this.device.macros[index] ?? null; }
+
+  /** Macro libere (vuote) note, in ordine. */
+  freeMacros() {
+    const out = [];
+    for (let i = 0; i < P.MACRO_COUNT; i++) {
+      const m = this.macro(i);
+      if (m && !m.events.length) out.push(i);
+    }
+    return out;
   }
 
   /** Colore effettivo (bozza ?? letto) del tasto `index` nell'immagine `pic`. */
@@ -309,12 +400,37 @@ export class Store {
     this.changed();
   }
 
-  setKeymap(indices, hid) {
+  /** Tasto normale sul layer 0 (compatibilità con il pannello Tasti). */
+  setKeymap(indices, hid) { this.setKeymapEntry(indices, P.keymapEntryForHid(hid), 0); }
+
+  /** Voce da 4 byte su un layer del keymap (0 = funzione normale, 1–3 step). */
+  setKeymapEntry(indices, entry, layer = 0) {
     this.pushHistory();
     for (const i of indices) {
-      if (P.keymapEntryHid(this.device.keymap[i]) === hid) delete this.draft.keymap[i];
-      else this.draft.keymap[i] = hid;
+      const key = `${layer}:${i}`;
+      if (same(this.device.keymapLayers[layer]?.[i], entry)) delete this.draft.keymap[key];
+      else this.draft.keymap[key] = [...entry];
     }
+    this.changed();
+  }
+
+  /** Voce del livello Fn per il sistema `sys`. */
+  setFnEntry(sys, indices, entry) {
+    this.pushHistory();
+    for (const i of indices) {
+      const key = `${sys}:${i}`;
+      if (same(this.device.fn[sys]?.[i], entry)) delete this.draft.fn[key];
+      else this.draft.fn[key] = [...entry];
+    }
+    this.changed();
+  }
+
+  /** Macro in bozza: { repeat, events }; events vuoto = cancella. */
+  setMacro(index, macro) {
+    this.pushHistory();
+    const m = { repeat: macro.repeat ?? 1, events: clone(macro.events ?? []) };
+    if (same(this.device.macros[index], m)) delete this.draft.macros[index];
+    else this.draft.macros[index] = m;
     this.changed();
   }
 
@@ -352,9 +468,21 @@ export class Store {
     if (this.draft.led && !ledSame(this.draft.led, this.device.led)) {
       out.push({ kind: 'led', from: this.device.led, to: this.draft.led });
     }
-    for (const [i, hid] of Object.entries(this.draft.keymap)) {
-      if (P.keymapEntryHid(this.device.keymap[i]) === hid) continue; // fantasma
-      out.push({ kind: 'keymap', index: Number(i), from: this.device.keymap[i], to: hid });
+    for (const [m, macro] of Object.entries(this.draft.macros)) {
+      if (same(this.device.macros[m], macro)) continue; // fantasma
+      out.push({ kind: 'macro', index: Number(m), from: this.device.macros[m], to: macro });
+    }
+    for (const [key, entry] of Object.entries(this.draft.keymap)) {
+      const [layer, i] = key.split(':').map(Number);
+      const from = this.device.keymapLayers[layer]?.[i];
+      if (same(from, entry)) continue; // fantasma
+      out.push({ kind: 'keymap', layer, index: i, from, to: entry });
+    }
+    for (const [key, entry] of Object.entries(this.draft.fn)) {
+      const [sys, i] = key.split(':').map(Number);
+      const from = this.device.fn[sys]?.[i];
+      if (same(from, entry)) continue;
+      out.push({ kind: 'fn', sys, index: i, from, to: entry });
     }
     for (const [pic, colors] of Object.entries(this.draft.userPics)) {
       const n = Object.entries(colors).filter(([i, c]) => this.device.userPics[pic]?.[i] !== c).length;
@@ -396,7 +524,8 @@ export class Store {
 
   // ------------------------------------------------------------- applica
   async apply() {
-    if (this.busy || !this.connected) return null;
+    // durante la calibrazione la tastiera non deve ricevere altre scritture
+    if (this.busy || !this.connected || this.calibrating) return null;
     const changes = this.changes();
     if (!changes.length) {
       // eventuali valori in bozza uguali al dispositivo: si ripulisce e basta
@@ -435,23 +564,39 @@ export class Store {
       const keyFrames = keyChanges.length ? P.buildKeyChanges(keyChanges, m) : [];
       const ledChange = changes.find((c) => c.kind === 'led');
       const ledFrame = ledChange ? P.sLedParam(ledChange.to) : null;
+      const macroChanges = changes.filter((c) => c.kind === 'macro');
+      const macroFrames = macroChanges.map((c) => P.sMacro(c.index, P.encMacro(c.to)));
       const keymapFrames = changes.filter((c) => c.kind === 'keymap')
-        .map((c) => P.sKeymapKey(this.profile, 0, c.index, c.to));
+        .map((c) => P.sKeymapEntry(this.profile, c.layer, c.index, c.to));
+      const fnChanges = changes.filter((c) => c.kind === 'fn');
+      const fnFrames = fnChanges.map((c) => P.sFnKey(c.sys, this.fnLayer(), c.index, c.to));
       const picChanges = changes.filter((c) => c.kind === 'userpic');
-      const picFrames = picChanges.flatMap((c) => P.sUserPic(c.pic, this.userPic(c.pic)));
+      const picFrames = picChanges.map((c) => P.sUserPic(c.pic, this.userPic(c.pic)));
       const settingFrames = changes.filter((c) => c.kind === 'setting').map((c) => SETTING_ENCODERS[c.name](c.to));
 
+      // 0. macro (0x0B): prima dei tasti che le usano. Il firmware ha un solo
+      //    buffer e salva in flash dopo l'ultima pagina: una macro alla volta.
+      for (const frames of macroFrames) {
+        for (const frame of frames) { await this.api.send(frame); written++; }
+        await sleep(SETTLE_AFTER_KEYMAP_MS);
+      }
       // 1. per-tasto (0x65): un solo gruppo, commit sull'ultimo frame.
       for (const frame of keyFrames) { await this.api.send(frame); written++; }
       if (keyFrames.length) await sleep(SETTLE_AFTER_COMMIT_MS);
       // 2. luci (0x07)
       if (ledFrame) { await this.api.send(ledFrame); written++; }
-      // 3. keymap (0x0A) per singolo tasto, layer 0 del profilo attivo
+      // 3. keymap (0x0A) per singolo tasto e layer, profilo attivo
       for (const frame of keymapFrames) { await this.api.send(frame); written++; }
       if (keymapFrames.length) await sleep(SETTLE_AFTER_KEYMAP_MS); // salvataggio in flash, poi 0x8A
-      // 4. immagini utente (0x0C): 7 pagine, l'ultima fa salvare in flash
-      for (const frame of picFrames) { await this.api.send(frame); written++; }
-      if (picFrames.length) await sleep(SETTLE_AFTER_COMMIT_MS);
+      // 3b. livello Fn (0x10)
+      for (const frame of fnFrames) { await this.api.send(frame); written++; }
+      if (fnFrames.length) await sleep(SETTLE_AFTER_KEYMAP_MS);
+      // 4. immagini utente (0x0C): 7 pagine, l'ultima fa salvare in flash.
+      //    Un solo buffer nel firmware: un'immagine alla volta.
+      for (const frames of picFrames) {
+        for (const frame of frames) { await this.api.send(frame); written++; }
+        await sleep(SETTLE_AFTER_COMMIT_MS);
+      }
       // 5. impostazioni (0x03/0x06/0x09/0x11)
       for (const frame of settingFrames) { await this.api.send(frame); written++; }
       if (settingFrames.length) await sleep(SETTLE_AFTER_COMMIT_MS);
@@ -460,7 +605,7 @@ export class Store {
       const expectSettings = clone(this.draft.settings);
       const expectKeys = clone(this.draft.keys);
       const expectLed = clone(this.draft.led);
-      const expectKeymap = Object.fromEntries(changes.filter((c) => c.kind === 'keymap').map((c) => [c.index, c.to]));
+      const expectKeymap = changes.filter((c) => c.kind === 'keymap');
       await this.loadProfileData();
       const mismatches = [];
       for (const [i, fields] of Object.entries(expectKeys)) {
@@ -485,16 +630,32 @@ export class Store {
       // Keymap riletto da loadProfileData (0x8A legge la flash). Se la lettura
       // non è disponibile lo si tiene come "applicato" localmente.
       if (this.keymapRead) {
-        for (const [i, hid] of Object.entries(expectKeymap)) {
-          const got = this.device.keymap[i];
-          if (P.keymapEntryHid(got) !== hid) mismatches.push({ field: 'keymap', index: Number(i), expected: hid, got });
+        for (const c of expectKeymap) {
+          const got = this.device.keymapLayers[c.layer]?.[c.index];
+          if (!same(got, c.to)) mismatches.push({ field: 'keymap', layer: c.layer, index: c.index, expected: c.to, got });
         }
       } else {
-        for (const [i, hid] of Object.entries(expectKeymap)) this.device.keymap[i] = P.keymapEntryForHid(hid);
+        for (const c of expectKeymap) this.device.keymapLayers[c.layer][c.index] = [...c.to];
+      }
+      if (fnChanges.length) {
+        await this.loadFn([...new Set(fnChanges.map((c) => c.sys))]);
+        for (const c of fnChanges) {
+          const got = this.device.fn[c.sys]?.[c.index];
+          if (!same(got, c.to)) mismatches.push({ field: 'fn', sys: c.sys, index: c.index, expected: c.to, got });
+        }
+      }
+      if (macroChanges.length) {
+        await this.loadMacros(macroChanges.map((c) => c.index));
+        for (const c of macroChanges) {
+          const got = this.device.macros[c.index];
+          if (!same(got, c.to)) mismatches.push({ field: 'macro', index: c.index, expected: c.to, got });
+        }
       }
       this.draft = this.emptyDraft();
       for (const mm of mismatches) {
-        if (mm.field === 'keymap') this.draft.keymap[mm.index] = mm.expected;
+        if (mm.field === 'keymap') this.draft.keymap[`${mm.layer}:${mm.index}`] = mm.expected;
+        else if (mm.field === 'fn') this.draft.fn[`${mm.sys}:${mm.index}`] = mm.expected;
+        else if (mm.field === 'macro') this.draft.macros[mm.index] = mm.expected;
         else if (mm.index !== undefined) (this.draft.keys[mm.index] ??= {})[mm.field] = mm.expected;
         else if (mm.field === 'led') this.draft.led = mm.expected;
         else if (mm.field === 'setting') this.draft.settings[mm.name] = mm.expected;
@@ -504,7 +665,7 @@ export class Store {
       }
       this.undoStack = [];
       this.redoStack = [];
-      return { ok: mismatches.length === 0, written, mismatches, keymapUnverified: this.keymapRead ? 0 : Object.keys(expectKeymap).length };
+      return { ok: mismatches.length === 0, written, mismatches, keymapUnverified: this.keymapRead ? 0 : expectKeymap.length };
     } catch (e) {
       this.fail(e);
       return { ok: false, written, error: e.message, blocked: !!e.blocked };
@@ -513,6 +674,104 @@ export class Store {
       this.emit('status');
       this.emit('change');
     }
+  }
+
+  // ------------------------------------------------------ esporta/importa
+  /**
+   * Profilo attivo come oggetto JSON (valori effettivi: bozza compresa):
+   * parametri per-tasto, luci, keymap (4 layer) e le macro che usa.
+   * Livello Fn e immagini utente sono globali: non fanno parte del profilo.
+   */
+  exportProfile() {
+    const keys = {};
+    for (const k of MAGNETIC_KEYS) {
+      const o = {};
+      for (const f of Object.keys(KEY_FIELDS)) {
+        const v = this.keyValue(k.index, f);
+        if (v !== undefined) o[f] = clone(v);
+      }
+      keys[k.index] = o;
+    }
+    const keymap = [0, 1, 2, 3].map((layer) => {
+      const out = {};
+      for (let i = 0; i < P.KEYMAP_KEYS; i++) {
+        const e = this.keymapEntry(i, layer);
+        if (e) out[i] = [...e];
+      }
+      return out;
+    });
+    const macros = {};
+    for (const layer of keymap) {
+      for (const e of Object.values(layer)) {
+        if (e[0] === 9) {
+          const m = this.macro(e[2]);
+          if (m) macros[e[2]] = clone(m);
+        }
+      }
+    }
+    return {
+      format: 'monsgeek-m1-profilo',
+      version: 1,
+      deviceId: this.info?.deviceId ?? null,
+      fw: this.info?.fw ?? null,
+      profile: this.profile,
+      exportedAt: new Date().toISOString(),
+      keys,
+      led: clone(this.led),
+      keymap,
+      macros,
+    };
+  }
+
+  /**
+   * Carica un profilo esportato nella BOZZA del profilo attivo (si scrive con
+   * Applica). Lancia un errore se il file non è valido. Ritorna un riepilogo.
+   */
+  importProfile(obj) {
+    if (!obj || obj.format !== 'monsgeek-m1-profilo' || obj.version !== 1) {
+      throw new Error('file non riconosciuto (serve un profilo esportato da questa interfaccia)');
+    }
+    if (obj.deviceId != null && this.info?.deviceId != null && obj.deviceId !== this.info.deviceId) {
+      throw new Error(`profilo di un'altra tastiera (id ${obj.deviceId}, questa è ${this.info.deviceId})`);
+    }
+    const isEntry = (e) => Array.isArray(e) && e.length === 4 && e.every((v) => Number.isInteger(v) && v >= 0 && v <= 255);
+    // Validazione completa prima di toccare la bozza.
+    const macros = {};
+    for (const [idx, m] of Object.entries(obj.macros ?? {})) {
+      const i = Number(idx);
+      if (!Number.isInteger(i) || i < 0 || i >= P.MACRO_COUNT) throw new Error(`macro ${idx} fuori range`);
+      P.encMacro(m); // lancia se non valida
+      macros[i] = { repeat: m.repeat ?? 1, events: clone(m.events ?? []) };
+    }
+    const layers = Array.isArray(obj.keymap) ? obj.keymap.slice(0, 4) : [];
+    for (const layer of layers) {
+      for (const [i, e] of Object.entries(layer ?? {})) {
+        if (!isEntry(e) || Number(i) < 0 || Number(i) >= P.KEYMAP_KEYS) throw new Error(`voce di keymap non valida al tasto ${i}`);
+      }
+    }
+    if (obj.led) P.sLedParam(obj.led); // lancia se non valida
+    let counts = { keys: 0, keymap: 0, macros: 0 };
+    this.transaction(() => {
+      for (const [i, fields] of Object.entries(obj.keys ?? {})) {
+        const idx = Number(i);
+        if (!KEY_BY_INDEX.has(idx) || !this.device.keys[idx]) continue;
+        for (const [f, v] of Object.entries(fields ?? {})) {
+          if (!(f in KEY_FIELDS)) continue;
+          if (!same(this.keyValue(idx, f), v)) { this.setKeyField([idx], f, clone(v)); counts.keys++; }
+        }
+      }
+      layers.forEach((layer, l) => {
+        for (const [i, e] of Object.entries(layer ?? {})) {
+          if (Number(i) > 125) continue;
+          if (!same(this.keymapEntry(Number(i), l), e)) { this.setKeymapEntry([Number(i)], e, l); counts.keymap++; }
+        }
+      });
+      for (const [i, m] of Object.entries(macros)) {
+        if (!same(this.macro(Number(i)), m)) { this.setMacro(Number(i), m); counts.macros++; }
+      }
+      if (obj.led && !ledSame(obj.led, this.led)) this.setLed(clone(obj.led));
+    });
+    return counts;
   }
 
   async switchProfile(p) {

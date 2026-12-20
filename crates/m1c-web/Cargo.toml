@@ -23,5 +23,21 @@ axum = { version = "0.7", features = ["ws"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# Luci reattive "musica" e "colore dello schermo" (modulo `reactive`, adattato
+# da monsgeek-akko-linux, GPL-3.0). Dietro feature: `music` (cattura audio da
+# PulseAudio/PipeWire-pulse + FFT) e `screen` (portale ScreenCast + PipeWire);
+# entrambe attive di default. Le librerie di sistema richieste in fase di build
+# sono libpulse e libpipewire-0.3 (con i relativi file di sviluppo) e clang.
+libpulse-binding = { version = "2.30", optional = true }
+libpulse-simple-binding = { version = "2.29", optional = true }
+spectrum-analyzer = { version = "1.4", optional = true }
+ashpd = { version = "0.10", optional = true }
+pipewire = { version = "0.9", optional = true }
+
+[features]
+default = ["music", "screen"]
+music = ["dep:libpulse-binding", "dep:libpulse-simple-binding", "dep:spectrum-analyzer"]
+screen = ["dep:ashpd", "dep:pipewire"]
+
 [build-dependencies]
 tonic-build = "0.12"

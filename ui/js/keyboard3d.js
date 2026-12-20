@@ -396,7 +396,7 @@ export class Keyboard3D {
   }
 
   isDirty(index) {
-    return !!this.store.draft.keys[index] || this.store.draft.keymap[index] !== undefined;
+    return !!this.store.draft.keys[index] || this.store.isKeymapDirty(index);
   }
 
   legendFor(k, index) {

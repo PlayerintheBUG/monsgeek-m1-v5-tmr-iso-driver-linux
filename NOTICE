@@ -8,6 +8,10 @@ https://github.com/echtzeit-solutions/monsgeek-akko-linux, licensed under
 GPL-3.0; modifications are released under the same license. See that project
 for its original authors and copyright notices.
 
+crates/m1c-web/src/reactive/ (music and screen-color lighting) is adapted from
+iot_driver_linux in the same project (audio_reactive.rs, pulse.rs,
+screen_capture.rs, screen_calib.rs, protocol.rs), GPL-3.0.
+
 Trademarks and non-affiliation
 ------------------------------
 MonsGeek and Akko are names of their respective owners. This project is not

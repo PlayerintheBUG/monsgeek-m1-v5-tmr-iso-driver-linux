@@ -8,6 +8,7 @@
 //! ~2 s (pulito, con riconnessione automatica). I comandi esposti sono il
 //! minimo banale che il transport offre già: send feature / read feature 64 B.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -65,6 +66,9 @@ pub enum OwnerCmd {
         cmd: u8,
         data: Vec<u8>,
         checksum: ChecksumType,
+        /// Se presente, il comando parte solo se la sessione di connessione è
+        /// ancora questa (controllato nel thread owner, subito prima dell'invio).
+        session: Option<u64>,
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
     /// Read feature report (64 B, report id rimosso dal transport).
@@ -90,6 +94,8 @@ pub struct DeviceOwner {
     /// Eventi di profondità tasto `(indice, depth_raw)`, per la vista live
     /// della nuova UI. Capacità alta: il firmware può mandare a 1 kHz.
     depth: broadcast::Sender<(u8, u16)>,
+    /// Sessione di connessione: cambia a ogni collegamento e scollegamento.
+    session: Arc<AtomicU64>,
 }
 
 impl DeviceOwner {
@@ -100,11 +106,34 @@ impl DeviceOwner {
         let (depth, _) = broadcast::channel(4096);
         let ev = events.clone();
         let dp = depth.clone();
+        let session = Arc::new(AtomicU64::new(0));
+        let ss = session.clone();
         std::thread::Builder::new()
             .name("m1c-web-owner".into())
-            .spawn(move || run(rx, ev, dp, traffic))
+            .spawn(move || run(rx, ev, dp, traffic, ss))
             .expect("spawn owner thread");
-        Self { tx, events, depth }
+        Self { tx, events, depth, session }
+    }
+
+    /// Sessione di connessione corrente (cambia a ogni collegamento/scollegamento).
+    pub fn session(&self) -> u64 {
+        self.session.load(Ordering::SeqCst)
+    }
+
+    /// Come `send_report`, ma il comando parte solo se la tastiera è ancora
+    /// quella della sessione `session` (nessun ricollegamento nel frattempo).
+    pub async fn send_report_in_session(
+        &self,
+        cmd: u8,
+        data: Vec<u8>,
+        checksum: ChecksumType,
+        session: u64,
+    ) -> Result<(), String> {
+        let (rtx, rrx) = tokio::sync::oneshot::channel();
+        self.tx
+            .send(OwnerCmd::SendReport { cmd, data, checksum, session: Some(session), reply: rtx })
+            .map_err(|_| "owner offline".to_string())?;
+        rrx.await.map_err(|_| "owner offline".to_string())?
     }
 
     /// Iscriversi agli eventi connesso/disconnesso.
@@ -135,7 +164,7 @@ impl DeviceOwner {
     ) -> Result<(), String> {
         let (rtx, rrx) = tokio::sync::oneshot::channel();
         self.tx
-            .send(OwnerCmd::SendReport { cmd, data, checksum, reply: rtx })
+            .send(OwnerCmd::SendReport { cmd, data, checksum, session: None, reply: rtx })
             .map_err(|_| "owner offline".to_string())?;
         rrx.await.map_err(|_| "owner offline".to_string())?
     }
@@ -171,6 +200,7 @@ fn run(
     events: broadcast::Sender<OwnerEvent>,
     depth: broadcast::Sender<(u8, u16)>,
     traffic: TrafficLog,
+    session: Arc<AtomicU64>,
 ) {
     loop {
         // ---- fase di ricerca: nessun transport finché la tastiera non appare
@@ -207,6 +237,7 @@ fn run(
             path = %entry.path_key,
             "tastiera trovata: transport aperto"
         );
+        session.fetch_add(1, Ordering::SeqCst);
         let _ = events.send(OwnerEvent::Connected(entry.clone()));
 
         // ---- fase connessa: mailbox + polling di salute ogni ~2 s
@@ -228,7 +259,15 @@ fn run(
                 Ok(OwnerCmd::Snapshot(reply)) => {
                     let _ = reply.send(vec![entry.clone()]);
                 }
-                Ok(OwnerCmd::SendReport { cmd, data, checksum, reply }) => {
+                Ok(OwnerCmd::SendReport { cmd, data, checksum, session: atteso, reply }) => {
+                    if let Some(atteso) = atteso {
+                        if atteso != session.load(Ordering::SeqCst) {
+                            let _ = reply.send(Err(
+                                "tastiera ricollegata nel frattempo: comando annullato".into(),
+                            ));
+                            continue;
+                        }
+                    }
                     let mut frame = Vec::with_capacity(data.len() + 1);
                     frame.push(cmd);
                     frame.extend_from_slice(&data);
@@ -239,7 +278,13 @@ fn run(
                     match &res {
                         Ok(()) => {
                             last_send = Some((frame.clone(), Instant::now()));
-                            traffic.log("driver_send", &entry.path_key, &frame, None);
+                            // 0x0D/0x0E (spettro audio / colore schermo) arrivano
+                            // in streaming a ~30 Hz dalle luci reattive: non si
+                            // registrano i successi, altrimenti il log cresce
+                            // senza fine. Gli errori restano registrati.
+                            if !matches!(cmd, 0x0D | 0x0E) {
+                                traffic.log("driver_send", &entry.path_key, &frame, None);
+                            }
                         }
                         Err(e) => {
                             traffic.log(
@@ -402,6 +447,7 @@ fn run(
         }
 
         let _ = transport.close();
+        session.fetch_add(1, Ordering::SeqCst);
         let _ = events.send(OwnerEvent::Disconnected(entry));
         info!("ripresa della ricerca tra 2 s…");
         std::thread::sleep(RETRY_EVERY);

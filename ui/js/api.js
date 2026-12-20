@@ -70,14 +70,14 @@ export class Api {
     };
   }
 
-  request(msg) {
+  request(msg, timeout = REQUEST_TIMEOUT) {
     if (!this.open) return Promise.reject(new Error('driver non raggiungibile'));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error('il driver non ha risposto in tempo'));
-      }, REQUEST_TIMEOUT);
+      }, timeout);
       this.pending.set(id, { resolve, reject, timer });
       this.ws.send(JSON.stringify({ ...msg, id }));
     });
@@ -94,6 +94,38 @@ export class Api {
     const out = [];
     for (const c of cmds) out.push(...(await this.send(c)));
     return out;
+  }
+
+  /** Luci reattive nel driver: mode = 'music' | 'screen' | 'off'. */
+  async reactive(mode) {
+    // "screen" attende la scelta nella finestra di condivisione del sistema
+    return this.request({ op: 'reactive', mode }, mode === 'screen' ? 120000 : 15000);
+  }
+
+  /** Stato delle luci reattive: { mode, hz }. */
+  async reactiveStatus() {
+    const r = await this.request({ op: 'reactive_status' });
+    return { mode: r.mode, hz: r.hz };
+  }
+
+  /**
+   * Calibrazione (eseguita dal driver). start: fase a riposo di restMs ms
+   * (1500..5000), poi la tastiera passa alla fase "premuto". Ritorna
+   * { phase: 'idle'|'rest'|'press', elapsed }.
+   */
+  async calibrationStart(restMs = 2000) {
+    const r = await this.request({ op: 'calibration_start', rest_ms: restMs }, restMs + 10000);
+    return { phase: r.phase, elapsed: r.elapsed };
+  }
+
+  async calibrationFinish() {
+    const r = await this.request({ op: 'calibration_finish' }, 10000);
+    return { phase: r.phase, elapsed: r.elapsed };
+  }
+
+  async calibrationStatus() {
+    const r = await this.request({ op: 'calibration_status' });
+    return { phase: r.phase, elapsed: r.elapsed };
   }
 
   async setDepthStream(on) {

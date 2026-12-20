@@ -7,7 +7,8 @@
 //! logga tutto in `web-traffic.jsonl`.
 //!
 //! - client → server: `query` (send+read atomici via `owner.transact`),
-//!   `set` (send via `owner.send_report`), `status`, `depth_stream`.
+//!   `set` (send via `owner.send_report`), `status`, `depth_stream`,
+//!   `reactive` (luci reattive "musica"/"colore schermo") e `reactive_status`.
 //! - server → client: risposte con `id`, eventi `device` (a ogni connessione
 //!   WS e a ogni OwnerEvent) ed eventi `depth` coalescati ogni ~16 ms.
 
@@ -35,7 +36,9 @@ use tracing::warn;
 
 use m1c_transport::ChecksumType;
 
+use crate::calibration::Calibrazione;
 use crate::owner::{DeviceEntry, DeviceOwner, OwnerEvent};
+use crate::reactive::{Modo, Reactive};
 use crate::traffic::{self, TrafficLog};
 
 /// Finestra di coalescenza degli eventi di profondità (ui/API.md: al massimo
@@ -55,11 +58,13 @@ pub async fn serve(
     addr: SocketAddr,
     owner: DeviceOwner,
     traffic: TrafficLog,
+    reactive: Reactive,
+    calibration: Calibrazione,
     dir: PathBuf,
     ports: Vec<String>,
     allowed: Vec<String>,
 ) -> Result<(), std::io::Error> {
-    let app = router(owner, traffic, dir, ports, allowed);
+    let app = router(owner, traffic, reactive, calibration, dir, ports, allowed);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await
 }
@@ -71,11 +76,19 @@ pub async fn serve(
 fn router(
     owner: DeviceOwner,
     traffic: TrafficLog,
+    reactive: Reactive,
+    calibration: Calibrazione,
     dir: PathBuf,
     ports: Vec<String>,
     allowed: Vec<String>,
 ) -> Router {
-    let state = UiState { owner, traffic, depth_clients: Arc::new(AtomicUsize::new(0)) };
+    let state = UiState {
+        owner,
+        traffic,
+        reactive,
+        calibration,
+        depth_clients: Arc::new(AtomicUsize::new(0)),
+    };
     let security = Arc::new(Security { ports, allowed });
     Router::new()
         .route("/ws", get(ws_upgrade))
@@ -94,6 +107,11 @@ fn router(
 struct UiState {
     owner: DeviceOwner,
     traffic: TrafficLog,
+    /// Stato delle luci reattive ("musica"/"colore schermo"): vive nel server,
+    /// quindi lo streaming continua anche se il browser si chiude.
+    reactive: Reactive,
+    /// Calibrazione della corsa (sequenza 0x1C/0x1E eseguita dal server).
+    calibration: Calibrazione,
     /// Client con `depth_stream` attivo: quando l'ultimo si stacca, il backend
     /// spegne il report di profondità sulla tastiera (`0x1B 0`), che il
     /// client aveva acceso con un normale `set`.
@@ -214,6 +232,16 @@ struct ClientMsg {
     frame: Option<Vec<u8>>,
     checksum: Option<String>,
     on: Option<bool>,
+    /// Modo richiesto dall'op `reactive`: `music`, `screen` o `off`.
+    mode: Option<String>,
+    /// Durata della fase a riposo per `calibration_start` (ms, 1500..=5000).
+    rest_ms: Option<u64>,
+}
+
+/// Risposta con lo stato della calibrazione: `phase` = idle | rest | press.
+fn calibration_json(id: Option<u64>, c: &Calibrazione) -> String {
+    let (fase, secondi) = c.stato();
+    json!({"id": id, "ok": true, "phase": fase.as_str(), "elapsed": secondi}).to_string()
 }
 
 /// Parsing di un messaggio client. Se il JSON è leggibile ma lo schema no,
@@ -319,6 +347,54 @@ async fn handle_client_text(
         Some("status") => {
             let snapshot = state.owner.snapshot().await;
             let _ = tx.send(status_json(id, &snapshot));
+        }
+        Some("reactive") => {
+            // Luci reattive: avvia il modo richiesto (fermando l'altro) o
+            // ferma tutto con "off". Gli errori di setup (PulseAudio assente,
+            // portale negato, tastiera staccata) tornano come `error` chiari.
+            let Some(modo) = msg.mode.as_deref().and_then(Modo::da_nome) else {
+                let _ = tx.send(err_json(id, "mode mancante o sconosciuta (music, screen, off)"));
+                return;
+            };
+            let risultato = if modo == Modo::Off {
+                state.reactive.ferma().await;
+                Ok(())
+            } else {
+                state.reactive.avvia(modo).await
+            };
+            match risultato {
+                Ok(()) => {
+                    let _ = tx.send(json!({"id": id, "ok": true, "mode": modo.as_str()}).to_string());
+                }
+                Err(e) => {
+                    let _ = tx.send(err_json(id, &e));
+                }
+            }
+        }
+        Some("calibration_start") => {
+            // Le luci reattive inviano a ~30 Hz: si fermano prima di calibrare.
+            state.reactive.ferma().await;
+            let r = state.calibration.avvia(msg.rest_ms.unwrap_or(2000)).await;
+            let _ = tx.send(match r {
+                Ok(()) => calibration_json(id, &state.calibration),
+                Err(e) => err_json(id, &e),
+            });
+        }
+        Some("calibration_finish") => {
+            let r = state.calibration.termina().await;
+            let _ = tx.send(match r {
+                Ok(()) => calibration_json(id, &state.calibration),
+                Err(e) => err_json(id, &e),
+            });
+        }
+        Some("calibration_status") => {
+            let _ = tx.send(calibration_json(id, &state.calibration));
+        }
+        Some("reactive_status") => {
+            let (modo, hz) = state.reactive.stato();
+            let _ = tx.send(
+                json!({"id": id, "ok": true, "mode": modo.as_str(), "hz": hz}).to_string(),
+            );
         }
         Some("depth_stream") => {
             let on = msg.on.unwrap_or(false);
@@ -500,6 +576,21 @@ mod tests {
         let m =
             parse_client_msg(r#"{"id": 4, "op": "depth_stream", "on": true}"#).expect("depth_stream");
         assert_eq!(m.on, Some(true));
+        // reactive: con modo
+        let m = parse_client_msg(r#"{"id": 5, "op": "reactive", "mode": "music"}"#)
+            .expect("reactive valida");
+        assert_eq!(m.op.as_deref(), Some("reactive"));
+        assert_eq!(m.mode.as_deref(), Some("music"));
+        // reactive_status: solo id+op
+        let m = parse_client_msg(r#"{"id": 6, "op": "reactive_status"}"#)
+            .expect("reactive_status valida");
+        assert_eq!(m.op.as_deref(), Some("reactive_status"));
+        assert!(m.mode.is_none());
+        // i modi riconosciuti dall'op reactive
+        assert_eq!(Modo::da_nome("off"), Some(Modo::Off));
+        assert_eq!(Modo::da_nome("music"), Some(Modo::Music));
+        assert_eq!(Modo::da_nome("screen"), Some(Modo::Screen));
+        assert_eq!(Modo::da_nome("disco"), None);
         // JSON non valido: errore senza id
         let Err((id, _)) = parse_client_msg("non json") else {
             panic!("JSON invalido doveva essere rifiutato")

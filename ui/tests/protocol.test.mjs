@@ -40,6 +40,16 @@ import {
   decKeymap,
   keymapEntryHid,
   parseKeymapEntry,
+  decMacro,
+  encMacro,
+  sMacro,
+  qMacro,
+  macroEntry,
+  qFnLayer,
+  sFnKey,
+  fnSysForOs,
+  comboEntry,
+  findAction,
   buildKeyChanges,
 } from "../js/protocol.js";
 
@@ -381,11 +391,53 @@ test("keymap: lettura 0x8A e decodifica delle voci", () => {
   assert.deepEqual(parseKeymapEntry(km[0]), { type: "key", hid: 0x29, raw: [0, 0, 0x29, 0] });
   assert.equal(parseKeymapEntry(km[100]).type, "disabled");
   assert.equal(parseKeymapEntry(km[10]).type, "combo");
-  assert.deepEqual(parseKeymapEntry([0, 0x02, 0x04, 0]).mods, ["L Shift"]);
+  assert.deepEqual(parseKeymapEntry([0, 0xe0, 0xe2, 0x4c]).keys, [0xe0, 0xe2, 0x4c]); // Ctrl+Alt+Canc
+  assert.deepEqual(parseKeymapEntry([3, 0, 233, 0]), { type: "action", group: "media", id: "volumeUp", raw: [3, 0, 233, 0] });
   assert.equal(parseKeymapEntry([9, 0, 3, 0]).index, 3);
   assert.equal(parseKeymapEntry([24, 4, 5, 20]).timeMs, 200);
-  assert.equal(parseKeymapEntry([3, 0, 0xe9, 0]).type, "special");
+  assert.equal(parseKeymapEntry([14, 0, 1, 0]).type, "special");
   assert.throws(() => decKeymap(new Array(100).fill(0)), /decKeymap/);
+});
+
+test("macro: codifica/decodifica, frame a 5 pagine, limiti", () => {
+  // macro di fabbrica 0 letta dalla tastiera: "abc␣" × 5, 30 ms
+  const real = [5, 0, 4, 0x9e, 4, 0x1e, 5, 0x9e, 5, 0x1e, 6, 0x9e, 6, 0x1e, 0x2c, 0x9e, 0x2c, 0x1e];
+  const bytes = [...real, ...new Array(256 - real.length).fill(0)];
+  const m = decMacro(bytes);
+  assert.equal(m.repeat, 5);
+  assert.equal(m.events.length, 8);
+  assert.deepEqual(m.events[0], { kind: "key", code: 4, down: true, delay: 30 });
+  assert.equal(m.ended, true);
+  assert.deepEqual(encMacro(m), bytes);
+  // ritardo lungo (4 byte) e tasto mouse
+  const long = encMacro({ repeat: 1, events: [{ kind: "mouse", code: 240, down: true, delay: 500 }] });
+  assert.deepEqual(long.slice(0, 6), [1, 0, 240, 0x80, 0xf4, 0x01]);
+  assert.deepEqual(decMacro(long).events[0], { kind: "mouse", code: 240, down: true, delay: 500 });
+  // macro cancellata (flash a 0xFF)
+  assert.deepEqual(decMacro(new Array(64).fill(0xff)).events, []);
+  // frame
+  const fr = sMacro(7, bytes);
+  assert.equal(fr.length, 5);
+  assert.deepEqual(fr[4].frame.slice(0, 5), [0x0B, 7, 4, 56, 1]);
+  assert.equal(fr[0].frame.length, 64);
+  assert.throws(() => sMacro(50, bytes), /macro/);
+  assert.throws(() => encMacro({ repeat: 1, events: new Array(70).fill({ kind: "key", code: 4, down: true, delay: 500 }) }), /troppo lunga/);
+  assert.deepEqual(qMacro(3)[2].frame, [0x8B, 3, 2]);
+  assert.deepEqual(macroEntry(3, "toggle"), [9, 1, 3, 0]);
+});
+
+test("livello Fn e combinazioni", () => {
+  assert.deepEqual(qFnLayer(1)[7].frame, [0x90, 1, 0, 0xFF, 7]);
+  assert.deepEqual(sFnKey(0, 0, 9, [3, 0, 233, 0]).frame, [0x10, 0, 0, 9, 0, 0, 0, 0, 3, 0, 233, 0]);
+  assert.throws(() => sFnKey(2, 0, 9, [0, 0, 4, 0]), /sistema/);
+  assert.throws(() => sFnKey(0, 0, 126, [0, 0, 4, 0]), /index/);
+  assert.equal(fnSysForOs(1), 1);
+  assert.equal(fnSysForOs(3), 0);
+  assert.deepEqual(comboEntry([0x04]), [0, 0, 0x04, 0]);
+  assert.deepEqual(comboEntry([0xe3, 0x0f]), [0, 0, 0xe3, 0x0f]);         // Win+L come la webapp
+  assert.deepEqual(comboEntry([0xe0, 0xe1, 0x29]), [0, 0xe0, 0xe1, 0x29]); // Ctrl+Shift+Esc
+  assert.throws(() => comboEntry([1, 2, 3, 4]), /da 1 a 3/);
+  assert.deepEqual(findAction([0, 0, 227, 15]), { group: "system", id: "lockScreen" });
 });
 
 // ---------------------------------------------------------------------------
@@ -501,4 +553,25 @@ test("impostazioni: frame e limiti", () => {
   assert.deepEqual(sl, { b1: 0, b2: 0, bt: 120, wireless24g: 120, deepBt: 780, deepWireless24g: 780 });
   assert.deepEqual(PX.sSleepTime(sl).frame, [0x11, 0, 0, 0, 0, 0, 0, 0, 0x78, 0, 0x78, 0, 0x0c, 3, 0x0c, 3]);
   assert.throws(() => PX.sSleepTime({ ...sl, bt: 70000 }));
+});
+
+test("calibrazione: solo letture 0xFE/0xFF, decodifica u16", async () => {
+  const P = await import("../js/protocol.js");
+  const q = P.qCalibration(P.CAL_SUB.PROGRESS);
+  assert.equal(q.length, 4);
+  assert.deepEqual(q[3].frame, [0xE5, 0xFE, 1, 3]);
+  assert.equal(q[0].op, "query");
+  assert.deepEqual(P.qCalibration(0xFF)[0].frame, [0xE5, 0xFF, 1, 0]);
+  assert.throws(() => P.qCalibration(0xFC), /0xFE o 0xFF/);
+  const bytes = new Array(256).fill(0);
+  bytes[0] = 0xF4; bytes[1] = 0x06; // 1780
+  bytes[30] = 0x4B; bytes[31] = 0x05; // tasto 15 = 1355
+  const v = P.decCalibration(bytes);
+  assert.equal(v.length, 128);
+  assert.equal(v[0], 1780);
+  assert.equal(v[15], 1355);
+  assert.throws(() => P.decCalibration(new Array(64).fill(0)), /256/);
+  // nessun builder per i comandi 0x1C/0x1E nel protocollo della UI
+  assert.equal(Object.values(P.OP).includes(0x1C), false);
+  assert.equal(Object.values(P.OP).includes(0x1E), false);
 });
