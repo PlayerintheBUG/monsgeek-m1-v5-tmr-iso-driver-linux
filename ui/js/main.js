@@ -7,6 +7,7 @@ import { Inspector } from './inspector.js';
 import { t, tn, getLang, setLang, onLangChange, translateDom, addStrings } from './i18n.js';
 import * as P from './protocol.js';
 import * as layout from './layout.js';
+import { renderLegend } from './legend.js';
 
 const $ = (sel) => document.querySelector(sel);
 const TAB_KEY = 'm1ui.tab';
@@ -115,7 +116,20 @@ function setView(v) {
   kb.setOverlay(v);
   localStorage.setItem(VIEW_KEY, v);
   for (const b of document.querySelectorAll('#viewSeg button')) b.classList.toggle('active', b.dataset.view === v);
+  updateLegend();
 }
+
+// Legenda dei colori della vista attiva (si aggiorna con vista, luci, lingua).
+function updateLegend() {
+  renderLegend($('#stageLegend'), kb.overlay, {
+    led: store.led,
+    ledPreview: kb.ledPreview,
+    userPicPreview: kb.userPicPreview ?? null,
+    accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
+  });
+}
+kb.onViewChange = updateLegend;
+onLangChange(updateLegend);
 for (const b of document.querySelectorAll('#viewSeg button')) b.onclick = () => setView(b.dataset.view);
 $('#resetView').onclick = () => kb.resetView();
 $('#ledPreview').onchange = (e) => kb.setLedPreview(e.target.checked);
@@ -143,7 +157,7 @@ function renderAccent() {
   document.documentElement.style.setProperty('--accent', c);
   document.documentElement.style.setProperty('--accent-ink', lum > 150 ? '#06121a' : '#ffffff');
 }
-store.on('change', () => { renderAccent(); kb.setAccent(getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()); });
+store.on('change', () => { renderAccent(); kb.setAccent(getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()); updateLegend(); });
 
 // --------------------------------------------------------------- pannelli
 const ctx = { store, api, kb, t, tn, addStrings, onLangChange, toast, P, layout };
