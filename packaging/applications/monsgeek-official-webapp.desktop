@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=MonsGeek official web app (offline)
+GenericName=Keyboard configuration UI
+Comment=Official MonsGeek web app served offline by monsgeek-driver
+# Adjust the path to your installation (.desktop files do not expand ~;
+# /bin/sh is used so that $HOME is expanded).
+Exec=/bin/sh -c "exec \\$HOME/monsgeek-driver/scripts/open-webapp.sh"
+Icon=monsgeek-m1
+Categories=Utility;
+Keywords=monsgeek;akko;webapp;driver;keyboard;rgb;lighting;profiles;keymap;
+Terminal=false
+StartupNotify=true

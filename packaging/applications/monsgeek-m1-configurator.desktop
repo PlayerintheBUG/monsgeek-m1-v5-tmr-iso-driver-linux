@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=MonsGeek M1 Configurator
+GenericName=Keyboard configuration
+Comment=Configure the MonsGeek M1 V5 TMR: 3D keyboard with live key depth, travel, Rapid Trigger, remapping, macros, lighting, profiles
+# Example: scripts/install.sh already installs this entry and the `monsgeek-m1`
+# launcher in ~/.local/bin (which must be in PATH). Without installing,
+# replace Exec with the path of scripts/open-ui.sh in your copy.
+Exec=monsgeek-m1
+Icon=monsgeek-m1
+Categories=Settings;HardwareSettings;
+Keywords=monsgeek;akko;m1;keyboard;rgb;lighting;profiles;keymap;macros;rapid trigger;
+Terminal=false
+StartupNotify=true
+StartupWMClass=m1-configurator

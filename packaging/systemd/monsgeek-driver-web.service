@@ -1,24 +1,24 @@
-# monsgeek-driver — driver gRPC-Web per la webapp ufficiale MonsGeek offline.
-# Installazione (utente, no root). ⚠ Adatta ExecStart al tuo percorso di installazione (%h = home):
+# monsgeek-driver — driver for the new configurator (8090) and the official web app.
+# scripts/install.sh writes its own version of this unit; this file is for a
+# manual setup (user, no root). ⚠ Adjust ExecStart to your path (%h = home):
 #   mkdir -p ~/.config/systemd/user
 #   cp packaging/systemd/monsgeek-driver-*.service ~/.config/systemd/user/
 #   systemctl --user daemon-reload
-#   systemctl --user enable --now monsgeek-driver-webapp.service
-# (monsgeek-driver-webapp tira su anche monsgeek-driver-web come dipendenza)
+#   systemctl --user enable --now monsgeek-driver-web.service
+# (enable monsgeek-driver-webapp.service too for the official web app on 8088)
 #
-# Per i log: journalctl --user -u monsgeek-driver-web -f
+# Logs: journalctl --user -u monsgeek-driver-web -f
 [Unit]
-Description=monsgeek-driver — driver gRPC-Web per webapp MonsGeek ufficiale (38ee:0040)
+Description=monsgeek-driver — MonsGeek M1 driver (38ee:0040)
 Documentation=https://github.com/PlayerintheBUG/monsgeek-m1-v5-tmr-iso-driver-linux
 
-# La discovery interna monitora l'hotplug: nessun bisogno di riavvii su
-# disconnect/reconnect USB; Restart copre solo i crash del processo
-# (Restart= vale solo in [Service]: in [Unit] veniva ignorato).
+# The driver watches hotplug itself: no restart needed on USB
+# disconnect/reconnect; Restart only covers process crashes.
 [Service]
 Restart=on-failure
 RestartSec=2
 ExecStart=%h/monsgeek-driver/target/release/m1c-web
-# ⚠ m1c-gui apre lo stesso hidraw vendor: chiudi la GUI per risultati affidabili.
+# ⚠ Only one program at a time can use the vendor hidraw interface.
 
 [Install]
 WantedBy=default.target
