@@ -14,6 +14,7 @@ mod driver_svc;
 mod hid_svc;
 mod iot_manager_svc;
 mod owner;
+mod reactive;
 mod traffic;
 mod ui_svc;
 
@@ -244,11 +245,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let owner = owner.clone();
         let traffic = traffic_log.clone();
+        // Stato delle luci reattive ("musica"/"colore schermo"): vive nel
+        // server e viene condiviso con la UI via UiState.
+        let reactive = reactive::Reactive::new(owner.clone());
         tokio::spawn(async move {
             if let Err(e) = ui_svc::serve(
                 ui_addr,
                 owner,
                 traffic,
+                reactive,
                 ui_svc::ui_dir(),
                 vec![ui_port.to_string()],
                 ui_origins(ui_port),

@@ -311,7 +311,15 @@ pub enum WriteVerdict {
 ///     custom. CORREZIONE 2026-12-19: il commento sopra è impreciso. 0x0C con
 ///     pagina 6 + flag "ultimo" fa salvare la pagina flash 0x0802F800 (vedi
 ///     `validate_userpic`, che ne limita i campi).
+///     CORREZIONE 2026-12-20 (dispatcher V501 riletto): `0x0B` è SET_MACRO
+///     (handler 0x08006D14, salva in flash), `0x0D` SET_AUDIO_VIZ (barre musica,
+///     ciclo fisso: sicuro), `0x0E` SET_SCREEN_COLOR (3 byte RGB: sicuro), `0x0F`
+///     copia pagine da 56 B in RAM (0x08006E2C) senza limite sulla pagina.
+///     `validate_macro_fn` limita `0x0B` e `0x0F`.
 const SET_VERIFIED: &[u8] = &[0x1B, 0x65, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F];
+
+/// `0x10` SET_FN (livello Fn, handler 0x08006AA8): vedi `validate_macro_fn`.
+const SET_FN_LAYER: &[u8] = &[0x10];
 
 /// `0x07` SET_LEDPARAM e `0x08` SET_SLEDPARAM (luci laterali): parametri LED
 /// in RAM (`[cmd, mode, speed, brightness, option, r, g, b]`, bianco = FA FF FA,
@@ -331,8 +339,8 @@ const SET_LED_LIGHTING: &[u8] = &[0x07, 0x08];
 /// `0xE5/0xE6` magnetism. Read-like: nessun effetto persistente osservato
 /// (le tabelle cambiano solo a valle dei SET dell'utente).
 const QUERY_SEEN: &[u8] = &[
-    0x80, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8C, 0x8F, 0x91, 0x97, 0xAD, 0xAE,
-    0xE5, 0xE6,
+    0x80, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8B, 0x8C, 0x8F, 0x90, 0x91, 0x97,
+    0xAD, 0xAE, 0xE5, 0xE6,
 ];
 
 /// `0x0A` SET_KEYMATRIX: il remap dei tasti. Catturato il 2026-12-11 come
@@ -394,6 +402,7 @@ pub fn write_verdict(frame: &[u8]) -> WriteVerdict {
     if let Some(reason) = validate_userpic(frame)
         .or_else(|| validate_settings(frame))
         .or_else(|| validate_keymap(frame))
+        .or_else(|| validate_macro_fn(frame))
     {
         return WriteVerdict::Malformed(reason);
     }
@@ -409,6 +418,7 @@ pub fn write_verdict(frame: &[u8]) -> WriteVerdict {
                 || SET_LED_LIGHTING.contains(&c)
                 || SET_PROFILE.contains(&c)
                 || SET_SETTINGS.contains(&c)
+                || SET_FN_LAYER.contains(&c)
                 || QUERY_SEEN.contains(&c)
                 || extra_allowed().contains(&c) =>
         {
@@ -511,6 +521,49 @@ pub fn validate_keymap(frame: &[u8]) -> Option<&'static str> {
         Some(0x8A) if b(1) > 3 || b(2) != 0xFF || b(3) > 7 || b(4) > 3 => {
             Some("0x8A: solo lettura a blocchi (profilo 0..3, pagina 0..7, layer 0..3)")
         }
+        _ => None,
+    }
+}
+
+/// Numero massimo di macro (come la webapp ufficiale: `maxMacro = 50`).
+pub const MACRO_COUNT: u8 = 50;
+
+/// Macro e livello Fn (V501, 2026-12-20). Nessun controllo nel firmware:
+///   - `0x0B` SET_MACRO `[1]`=macro `[2]`=pagina `[3]`=lunghezza `[4]`=ultimo
+///     `[8..]`=dati: copia in un buffer RAM a `pagina*56`; con "ultimo" il task
+///     0x0800D904 riscrive la pagina flash `0x0802B800 + (macro/8)*0x800`
+///     (256 B a `(macro%8)*256`). Macro >= 64 = scrittura sopra immagini utente
+///     e **calibrazione** (0x08032000): limite a `MACRO_COUNT`.
+///   - `0x8B` GET_MACRO `[1]`=macro `[2]`=pagina → 64 B dalla flash a
+///     `0x0802B800 + macro*256 + pagina*64`.
+///   - `0x10` SET_FN `[1]`=sistema (0 Win, 1 Mac) `[2]`=layer `[3]`=indice
+///     (0xFF = blocco) `[8..12]`=tasto: scrive la tabella RAM del sistema a
+///     `indice*4` e alza il salvataggio. Ammesso solo il tasto singolo.
+///   - `0x90` GET_FN `[1]`=sistema `[2]`=layer `[3]`=0xFF `[4]`=pagina → 64 B a
+///     `0x0802A800 + sistema*0x400 + layer*0x200 + pagina*64`.
+///   - `0x0F` (0x08006E2C) copia 14 parole a `pagina*56` in RAM: pagina <= 6.
+pub fn validate_macro_fn(frame: &[u8]) -> Option<&'static str> {
+    let body = strip_report_id(frame);
+    let b = |i: usize| body.get(i).copied().unwrap_or(0);
+    match body.first() {
+        Some(0x0B) => {
+            let (idx, page, len, last) = (b(1), b(2) as usize, b(3) as usize, b(4));
+            if idx >= MACRO_COUNT {
+                Some("0x0B: indice macro oltre il limite (sovrascriverebbe la calibrazione)")
+            } else if page > 4 || len == 0 || len > 56 || page * 56 + len > 280 || last > 1 {
+                Some("0x0B: pagina 0..4, lunghezza 1..56, flag ultimo 0/1")
+            } else {
+                None
+            }
+        }
+        Some(0x8B) if b(1) >= MACRO_COUNT || b(2) > 3 => Some("0x8B: macro 0..49, pagina 0..3"),
+        Some(0x10) if b(1) > 1 || b(2) > 1 || b(3) > 125 => {
+            Some("0x10: solo tasto singolo (sistema 0..1, layer 0..1, indice 0..125)")
+        }
+        Some(0x90) if b(1) > 1 || b(2) > 1 || b(3) != 0xFF || b(4) > 7 => {
+            Some("0x90: solo lettura a blocchi (sistema 0..1, layer 0..1, pagina 0..7)")
+        }
+        Some(0x0F) if b(2) > 6 => Some("0x0F: pagina oltre 6 (scrittura RAM senza limiti)"),
         _ => None,
     }
 }
@@ -660,7 +713,8 @@ mod tests {
     #[test]
     fn write_verdict_whitelist_scritture_ordinate() {
         // I SET provati passano: 0x65 magnetism, 0x1B marker, lighting.
-        for cmd in [0x65_u8, 0x1B, 0x0B, 0x0D, 0x0E, 0x0F] {
+        // (0x0B a lunghezza zero è rifiutato da validate_macro_fn: vedi il suo test)
+        for cmd in [0x65_u8, 0x1B, 0x0D, 0x0E, 0x0F] {
             let mut frame = vec![0_u8; 64];
             frame[0] = cmd;
             assert_eq!(write_verdict(&frame), WriteVerdict::Allowed, "{cmd:#04x}");
@@ -891,6 +945,34 @@ mod tests {
         for bad in [[0x8A, 4, 0xFF, 0, 0], [0x8A, 0, 3, 0, 0], [0x8A, 0, 0xFF, 8, 0], [0x8A, 0, 0xFF, 0, 4]] {
             assert!(matches!(write_verdict(&bad), WriteVerdict::Malformed(_)), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn macro_e_fn_solo_frame_sicuri() {
+        let mac = |idx: u8, page: u8, len: u8, last: u8| {
+            let mut f = vec![0_u8; 64];
+            f[..5].copy_from_slice(&[0x0B, idx, page, len, last]);
+            f
+        };
+        assert_eq!(write_verdict(&mac(0, 0, 56, 0)), WriteVerdict::Allowed);
+        assert_eq!(write_verdict(&mac(49, 4, 56, 1)), WriteVerdict::Allowed);
+        for bad in [mac(50, 0, 56, 1), mac(200, 0, 56, 1), mac(0, 5, 56, 1), mac(0, 0, 0, 0), mac(0, 0, 57, 0), mac(0, 0, 56, 2)] {
+            assert!(matches!(write_verdict(&bad), WriteVerdict::Malformed(_)), "{:?}", &bad[..5]);
+        }
+        assert_eq!(write_verdict(&[0x8B, 49, 3]), WriteVerdict::Allowed);
+        assert!(matches!(write_verdict(&[0x8B, 50, 0, 0]), WriteVerdict::Malformed(_)));
+        assert!(matches!(write_verdict(&[0x8B, 0, 4, 0]), WriteVerdict::Malformed(_)));
+        // livello Fn
+        assert_eq!(write_verdict(&[0x10, 1, 0, 9, 0, 0, 0, 0, 3, 0, 0xe9, 0]), WriteVerdict::Allowed);
+        for bad in [[0x10, 2, 0, 9, 0], [0x10, 0, 2, 9, 0], [0x10, 0, 0, 0xFF, 0], [0x10, 0, 0, 126, 0]] {
+            assert!(matches!(write_verdict(&bad), WriteVerdict::Malformed(_)), "{bad:?}");
+        }
+        assert_eq!(write_verdict(&[0x90, 1, 1, 0xFF, 7]), WriteVerdict::Allowed);
+        assert!(matches!(write_verdict(&[0x90, 0, 0, 0xFF, 8]), WriteVerdict::Malformed(_)));
+        assert!(matches!(write_verdict(&[0x90, 0, 0, 3, 0]), WriteVerdict::Malformed(_)));
+        // 0x0F
+        assert!(matches!(write_verdict(&[0x0F, 0, 7, 0]), WriteVerdict::Malformed(_)));
+        assert_eq!(write_verdict(&[0x0F, 0, 6, 0]), WriteVerdict::Allowed);
     }
 
     #[test]

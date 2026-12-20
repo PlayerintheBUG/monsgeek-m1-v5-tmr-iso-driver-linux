@@ -239,7 +239,13 @@ fn run(
                     match &res {
                         Ok(()) => {
                             last_send = Some((frame.clone(), Instant::now()));
-                            traffic.log("driver_send", &entry.path_key, &frame, None);
+                            // 0x0D/0x0E (spettro audio / colore schermo) arrivano
+                            // in streaming a ~30 Hz dalle luci reattive: non si
+                            // registrano i successi, altrimenti il log cresce
+                            // senza fine. Gli errori restano registrati.
+                            if !matches!(cmd, 0x0D | 0x0E) {
+                                traffic.log("driver_send", &entry.path_key, &frame, None);
+                            }
                         }
                         Err(e) => {
                             traffic.log(
