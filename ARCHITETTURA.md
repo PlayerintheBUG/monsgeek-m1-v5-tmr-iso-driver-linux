@@ -96,7 +96,7 @@ in una cartella locale configurabile con `WEBAPP_DIR`, servita su
 ## 3b. Nuova interfaccia (`ui/`, porta 8090)
 
 Dal 2026-12-19 `m1c-web` serve anche una UI propria (sostituisce la webapp
-ufficiale, che resta in `~/monsgeek-tool/monsgeek-webapp-portable` con il suo
+ufficiale, che resta nella sua cartella locale (`WEBAPP_DIR`) con il suo
 servizio disattivato): file statici da `ui/` e un WebSocket JSON `/ws`
 (contratto in `ui/API.md`). Il backend è volutamente sottile:
 

@@ -101,7 +101,7 @@ export class Inspector {
       <div class="section-title">${t('inspector.graph')}</div>
       <canvas class="graph" id="graph"></canvas>
       <dl class="kv">
-        <dt>${t('inspector.mapping')}</dt><dd>${escapeHtml(hidName(s.keymapValue(idx)))}</dd>
+        <dt>${t('inspector.mapping')}</dt><dd>${escapeHtml(entryLabel(s.keymapEntry(idx), t))}</dd>
         <dt>${t('inspector.led')}</dt><dd><span class="swatch" style="background:${ledSwatch}"></span>${led ? t(`lightMode.${modeKey(led.mode)}`) : '—'}</dd>
         <dt>${t('inspector.deadzones')}</dt><dd>${fmt(tdz)} / ${fmt(dz)}</dd>
       </dl>
@@ -179,8 +179,4 @@ function escapeHtml(s) {
 import { LIGHT_MODES } from './protocol.js';
 function modeKey(id) { return LIGHT_MODES.find((m) => m.id === id)?.key ?? 'unknown'; }
 
-import { KEY_NAMES } from './keycodes.js';
-function hidName(hid) {
-  if (hid == null) return '—';
-  return KEY_NAMES[hid] ?? `HID 0x${hid.toString(16).padStart(2, '0')}`;
-}
+import { entryLabel } from './keycodes.js';

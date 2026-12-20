@@ -23,7 +23,7 @@ const DICT = {
       redo: 'Ripeti (Ctrl+Shift+Z)',
       review: 'Rivedi le modifiche',
       applied: 'Applicato e verificato: {n} scritture',
-      appliedKeymap: 'Applicato. Il keymap non è rileggibile: verificalo premendo i tasti.',
+      appliedKeymap: 'Applicato, ma il keymap non si è potuto rileggere: verificalo premendo i tasti.',
       mismatch: 'Scritto, ma {n} valori riletti non coincidono (rimasti in bozza)',
       failed: 'Scrittura interrotta: {err}',
       blocked: 'Il driver ha bloccato un comando non verificato: {err}',
@@ -73,6 +73,10 @@ const DICT = {
     },
     unit: { mm: 'mm', ms: 'ms', hz: 'Hz', s: 's' },
     common: { on: 'Attivo', off: 'Spento', phase2: 'In arrivo', readOnly: 'Sola lettura', unknown: '—' },
+    keymap: {
+      disabled: 'Disattivato', mouse: 'Funzione mouse', macro: 'Macro {n}', snap: 'Snap Tap ({key})',
+      modtap: 'Mod-Tap: {key} / {key2}', special: 'Funzione speciale',
+    },
     lang: { it: 'Italiano', en: 'English' },
   },
   en: {
@@ -95,7 +99,7 @@ const DICT = {
       redo: 'Redo (Ctrl+Shift+Z)',
       review: 'Review changes',
       applied: 'Applied and verified: {n} writes',
-      appliedKeymap: 'Applied. The keymap cannot be read back: check it by pressing the keys.',
+      appliedKeymap: 'Applied, but the keymap could not be read back: check it by pressing the keys.',
       mismatch: 'Written, but {n} read-back values differ (kept in draft)',
       failed: 'Write interrupted: {err}',
       blocked: 'The driver blocked an unverified command: {err}',
@@ -145,6 +149,10 @@ const DICT = {
     },
     unit: { mm: 'mm', ms: 'ms', hz: 'Hz', s: 's' },
     common: { on: 'On', off: 'Off', phase2: 'Coming soon', readOnly: 'Read-only', unknown: '—' },
+    keymap: {
+      disabled: 'Disabled', mouse: 'Mouse function', macro: 'Macro {n}', snap: 'Snap Tap ({key})',
+      modtap: 'Mod-Tap: {key} / {key2}', special: 'Special function',
+    },
     lang: { it: 'Italiano', en: 'English' },
   },
 };

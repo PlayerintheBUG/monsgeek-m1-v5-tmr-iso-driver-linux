@@ -35,6 +35,11 @@ import {
   sMagnetismReport,
   sKeyValue,
   sKeymapKey,
+  sKeymapEntry,
+  qKeymap,
+  decKeymap,
+  keymapEntryHid,
+  parseKeymapEntry,
   buildKeyChanges,
 } from "../js/protocol.js";
 
@@ -343,15 +348,44 @@ test("sKeyValue: frame singolo tasto", () => {
   assert.ok(r.frame.length <= 64);
 });
 
-test("sKeymapKey: frame catturato Caps -> A", () => {
+test("sKeymapKey: Caps -> A con la codifica della flash [0, 0, hid, 0]", () => {
   const k = sKeymapKey(0, 0, 3, 4);
   assert.equal(k.op, "set");
   assert.equal(k.checksum, "bit7");
-  assert.deepEqual(k.frame, [0x0A, 0x00, 0x03, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00]);
+  // [0, 4, 0, 0] sarebbe la maschera modificatori 0x04 = Alt sinistro.
+  assert.deepEqual(k.frame, [0x0A, 0x00, 0x03, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00]);
+  assert.deepEqual(sKeymapEntry(1, 1, 9, [0, 0, 5, 0]).frame, [0x0A, 1, 9, 0, 0, 1, 1, 0, 0, 0, 5, 0]);
+  assert.throws(() => sKeymapEntry(0, 4, 9, [0, 0, 5, 0]), /layer/);
+  assert.throws(() => sKeymapEntry(0, 0, 9, [0, 0, 5]), /4 byte/);
   assert.throws(() => sKeymapKey(4, 0, 3, 4), /profile/);
   assert.throws(() => sKeymapKey(0, 8, 3, 4), /layer/);
   assert.throws(() => sKeymapKey(0, 0, 126, 4), /index/);
   assert.throws(() => sKeymapKey(0, 0, 3, 256), /hid/);
+});
+
+test("keymap: lettura 0x8A e decodifica delle voci", () => {
+  const q = qKeymap(2, 1);
+  assert.equal(q.length, 8);
+  assert.deepEqual(q[5].frame, [0x8A, 2, 0xFF, 5, 1]);
+  assert.throws(() => qKeymap(4), /profile/);
+  assert.throws(() => qKeymap(0, 4), /layer/);
+  // inizio del layer 0 di fabbrica (dump V501): Esc, `, Tab, Caps, LShift, LCtrl
+  const bytes = new Array(512).fill(0);
+  [[0, 0x29], [1, 0x35], [2, 0x2b], [3, 0x39], [4, 0xe1], [5, 0xe0]].forEach(([i, hid]) => { bytes[i * 4 + 2] = hid; });
+  bytes.splice(40, 4, 0, 0, 0xe0, 0x52); // combinazione Ctrl + ↑ (livello Fn di fabbrica)
+  const km = decKeymap(bytes);
+  assert.equal(km.length, 128);
+  assert.deepEqual(km[3], [0, 0, 0x39, 0]);
+  assert.equal(keymapEntryHid(km[3]), 0x39);
+  assert.equal(keymapEntryHid(km[100]), null);
+  assert.deepEqual(parseKeymapEntry(km[0]), { type: "key", hid: 0x29, raw: [0, 0, 0x29, 0] });
+  assert.equal(parseKeymapEntry(km[100]).type, "disabled");
+  assert.equal(parseKeymapEntry(km[10]).type, "combo");
+  assert.deepEqual(parseKeymapEntry([0, 0x02, 0x04, 0]).mods, ["L Shift"]);
+  assert.equal(parseKeymapEntry([9, 0, 3, 0]).index, 3);
+  assert.equal(parseKeymapEntry([24, 4, 5, 20]).timeMs, 200);
+  assert.equal(parseKeymapEntry([3, 0, 0xe9, 0]).type, "special");
+  assert.throws(() => decKeymap(new Array(100).fill(0)), /decKeymap/);
 });
 
 // ---------------------------------------------------------------------------

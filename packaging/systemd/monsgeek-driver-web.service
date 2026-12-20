@@ -9,7 +9,7 @@
 # Per i log: journalctl --user -u monsgeek-driver-web -f
 [Unit]
 Description=monsgeek-driver — driver gRPC-Web per webapp MonsGeek ufficiale (38ee:0040)
-Documentation=file://%h/Scrivania/monsgeek-driver/WEBDRIVER-PLAN.md
+Documentation=https://github.com/PlayerintheBUG/monsgeek-m1-v5-tmr-iso-driver-linux
 
 # La discovery interna monitora l'hotplug: nessun bisogno di riavvii su
 # disconnect/reconnect USB; Restart copre solo i crash del processo
@@ -17,7 +17,7 @@ Documentation=file://%h/Scrivania/monsgeek-driver/WEBDRIVER-PLAN.md
 [Service]
 Restart=on-failure
 RestartSec=2
-ExecStart=%h/Scrivania/monsgeek-driver/target/release/m1c-web
+ExecStart=%h/monsgeek-driver/target/release/m1c-web
 # ⚠ m1c-gui apre lo stesso hidraw vendor: chiudi la GUI per risultati affidabili.
 
 [Install]

@@ -27,6 +27,8 @@ const COLORS = {
   select: 0xffffff,
 };
 
+const RT_COLORS = { on: '#22d3ee', off: '#2a3039' };
+
 const MODE_COLORS = {
   normal: '#3b4250',
   dks: '#f59e0b',
@@ -307,13 +309,13 @@ export class Keyboard3D {
   }
 
   setOverlay(mode) { this.overlay = mode; this.refreshStatic(); }
-  setLedPreview(on) { this.ledPreview = on; }
+  setLedPreview(on) { this.ledPreview = on; this.onViewChange?.(); }
 
   /**
    * Mostra l'immagine utente `pic` (0..4) sui tasti a prescindere dalla
    * modalità luce attiva (editor dei colori per tasto); null = segue i LED.
    */
-  setUserPicPreview(pic) { this.userPicPreview = Number.isInteger(pic) ? pic : null; }
+  setUserPicPreview(pic) { this.userPicPreview = Number.isInteger(pic) ? pic : null; this.onViewChange?.(); }
 
   resize() {
     const w = this.container.clientWidth; const h = this.container.clientHeight;
@@ -412,7 +414,7 @@ export class Keyboard3D {
       const m = s.keyValue(index, 'mode');
       const on = !!m?.rt;
       const v = s.keyValue(index, 'rtPress');
-      return { text: on ? (v ?? 0).toFixed(2) : 'RT', sub: on ? 'RT' : 'off', color: on ? '#22d3ee' : '#2a3039' };
+      return { text: on ? (v ?? 0).toFixed(2) : 'RT', sub: on ? 'RT' : 'off', color: on ? RT_COLORS.on : RT_COLORS.off };
     }
     return { text: k.label, sub: '' };
   }
@@ -655,4 +657,4 @@ function ledColorAt(e, index, time, led, pressFx, now, out) {
   return Math.max(0, Math.min(1, k * bright));
 }
 
-export { MODE_COLORS };
+export { MODE_COLORS, RT_COLORS };

@@ -124,3 +124,29 @@ test('impostazioni: frame dal valore effettivo, rilettura confrontata', async ()
   const frames = sent.filter((c) => c.op === 'set').map((c) => c.frame);
   assert.deepEqual(frames, [[0x03, 0, 3], [0x09, 0, 0, 0, 0, 1]]);
 });
+
+test('keymap: frame [0,0,hid,0], rilettura confrontata, differenze restano in bozza', async () => {
+  const { store, sent } = fakeStore();
+  store.keymapRead = true;
+  for (let i = 0; i < 128; i++) store.device.keymap[i] = [0, 0, 0, 0];
+  store.device.keymap[3] = [0, 0, 0x39, 0]; // Caps
+  store.device.keymap[9] = [0, 0, 0x04, 0]; // A
+  // la rilettura applica solo il tasto 3: il 9 "non arriva" in flash
+  store.loadProfileData = async () => { store.device.keymap[3] = [0, 0, 0x04, 0]; };
+  store.setKeymap([3, 9], 0x04); // 9 è già A: nessuna modifica
+  assert.equal(store.dirtyCount(), 1);
+  store.setKeymap([9], 0x05);
+  assert.equal(store.dirtyCount(), 2);
+  const r = await store.apply();
+  const frames = sent.filter((c) => c.op === 'set').map((c) => c.frame);
+  assert.deepEqual(frames, [
+    [0x0A, 0, 3, 0, 0, 1, 0, 0, 0, 0, 0x04, 0],
+    [0x0A, 0, 9, 0, 0, 1, 0, 0, 0, 0, 0x05, 0],
+  ]);
+  assert.equal(r.ok, false);
+  assert.equal(r.keymapUnverified, 0);
+  assert.deepEqual(r.mismatches.map((m) => [m.field, m.index]), [['keymap', 9]]);
+  assert.deepEqual(store.draft.keymap, { 9: 0x05 });
+  assert.equal(store.keymapValue(3), 0x04);
+  assert.deepEqual(store.keymapEntry(9), [0, 0, 0x05, 0]);
+});
