@@ -54,9 +54,9 @@ export function entryLabel(entry, t) {
   switch (e.type) {
     case 'key': return hidName(e.hid);
     case 'disabled': return t('keymap.disabled');
-    case 'combo': return [...e.mods, ...[e.hid, e.hid2].filter(Boolean).map(hidName)].join(' + ');
-    case 'mouse': return t('keymap.mouse');
-    case 'macro': return t('keymap.macro', { n: e.index + 1 });
+    case 'combo': return e.keys.map(hidName).join(' + ');
+    case 'action': return t(`action.${e.id}`);
+    case 'macro': return `${t('keymap.macro', { n: e.index + 1 })} (${t(`keymap.macroMode.${e.mode}`)})`;
     case 'snap': return t('keymap.snap', { key: hidName(e.hid) });
     case 'modtap': return t('keymap.modtap', { key: hidName(e.hid), key2: hidName(e.hid2) });
     default: return `${t('keymap.special')} (${e.raw.map((b) => b.toString(16).padStart(2, '0')).join(' ')})`;

@@ -26,7 +26,11 @@ function fakeStore() {
       mode: { mode: 'normal', rt: true, raw: 128 }, dksTravel: 0, dksModes: [0, 0, 0, 0], mtTime: 0, snapPartner: 255,
     };
   }
-  store.device = { keys, led: { mode: 1, speed: 2, bright: 4, option: 0, colorKind: 'custom', rgb: '#ff0000' }, settings: {}, keymap: {} };
+  const layers = [{}, {}, {}, {}];
+  store.device = {
+    keys, led: { mode: 1, speed: 2, bright: 4, option: 0, colorKind: 'custom', rgb: '#ff0000' }, settings: {},
+    keymap: layers[0], keymapLayers: layers, fn: { 0: {}, 1: {} }, macros: {}, userPics: [],
+  };
   // la rilettura restituisce lo stato atteso (simula una scrittura riuscita)
   store.loadProfileData = async () => {
     for (const [i, f] of Object.entries(store.draft.keys)) Object.assign(store.device.keys[i], structuredClone(f));
@@ -128,11 +132,12 @@ test('impostazioni: frame dal valore effettivo, rilettura confrontata', async ()
 test('keymap: frame [0,0,hid,0], rilettura confrontata, differenze restano in bozza', async () => {
   const { store, sent } = fakeStore();
   store.keymapRead = true;
-  for (let i = 0; i < 128; i++) store.device.keymap[i] = [0, 0, 0, 0];
-  store.device.keymap[3] = [0, 0, 0x39, 0]; // Caps
-  store.device.keymap[9] = [0, 0, 0x04, 0]; // A
+  const L0 = store.device.keymapLayers[0];
+  for (let i = 0; i < 128; i++) L0[i] = [0, 0, 0, 0];
+  L0[3] = [0, 0, 0x39, 0]; // Caps
+  L0[9] = [0, 0, 0x04, 0]; // A
   // la rilettura applica solo il tasto 3: il 9 "non arriva" in flash
-  store.loadProfileData = async () => { store.device.keymap[3] = [0, 0, 0x04, 0]; };
+  store.loadProfileData = async () => { L0[3] = [0, 0, 0x04, 0]; };
   store.setKeymap([3, 9], 0x04); // 9 è già A: nessuna modifica
   assert.equal(store.dirtyCount(), 1);
   store.setKeymap([9], 0x05);
@@ -146,7 +151,65 @@ test('keymap: frame [0,0,hid,0], rilettura confrontata, differenze restano in bo
   assert.equal(r.ok, false);
   assert.equal(r.keymapUnverified, 0);
   assert.deepEqual(r.mismatches.map((m) => [m.field, m.index]), [['keymap', 9]]);
-  assert.deepEqual(store.draft.keymap, { 9: 0x05 });
+  assert.deepEqual(store.draft.keymap, { '0:9': [0, 0, 0x05, 0] });
   assert.equal(store.keymapValue(3), 0x04);
   assert.deepEqual(store.keymapEntry(9), [0, 0, 0x05, 0]);
+});
+
+test('step DKS (layer 1–3), livello Fn e macro: frame e ordine', async () => {
+  const { store, sent } = fakeStore();
+  store.keymapRead = true;
+  store.device.macros[2] = { repeat: 1, events: [] };
+  // la rilettura restituisce lo stato atteso
+  store.loadProfileData = async () => {
+    for (const [k, e] of Object.entries(store.draft.keymap)) {
+      const [l, i] = k.split(':').map(Number); store.device.keymapLayers[l][i] = [...e];
+    }
+  };
+  store.loadFn = async () => { for (const [k, e] of Object.entries(store.draft.fn)) { const [s, i] = k.split(':').map(Number); store.device.fn[s][i] = [...e]; } };
+  store.loadMacros = async (idx) => { for (const i of idx) store.device.macros[i] = structuredClone(store.draft.macros[i]); };
+  const macro = { repeat: 2, events: [{ kind: 'key', code: 4, down: true, delay: 20 }, { kind: 'key', code: 4, down: false, delay: 300 }] };
+  store.transaction(() => {
+    store.setKeymapEntry([14], [0, 0, 0x2c, 0], 2);      // W: step 3 = Spazio
+    store.setFnEntry(0, [9], [3, 0, 233, 0]);              // Fn+A = Volume su (Windows)
+    store.setMacro(2, macro);
+    store.setKeymapEntry([15], [9, 0, 2, 0], 0);           // D: macro 3
+  });
+  assert.equal(store.dirtyCount(), 4);
+  const r = await store.apply();
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const frames = sent.filter((c) => c.op === 'set').map((c) => c.frame);
+  // prima le 5 pagine della macro, poi keymap e Fn
+  assert.equal(frames.length, 5 + 2 + 1);
+  frames.slice(0, 5).forEach((f, p) => { assert.deepEqual(f.slice(0, 5), [0x0B, 2, p, 56, p === 4 ? 1 : 0]); });
+  assert.deepEqual(frames[0].slice(8, 16), [2, 0, 4, 0x80 | 20, 4, 0, 44, 1]);
+  assert.deepEqual(frames[5], [0x0A, 0, 14, 0, 0, 1, 2, 0, 0, 0, 0x2c, 0]);
+  assert.deepEqual(frames[6], [0x0A, 0, 15, 0, 0, 1, 0, 0, 9, 0, 2, 0]);
+  assert.deepEqual(frames[7], [0x10, 0, 0, 9, 0, 0, 0, 0, 3, 0, 233, 0]);
+  assert.equal(store.dirtyCount(), 0);
+});
+
+test('esporta e reimporta un profilo: nessuna differenza; modifiche importate finiscono in bozza', () => {
+  const { store } = fakeStore();
+  store.info.deviceId = 4211;
+  store.device.keymapLayers[0][3] = [0, 0, 0x39, 0];
+  store.device.macros[0] = { repeat: 1, events: [{ kind: 'key', code: 5, down: true, delay: 10 }] };
+  store.device.keymapLayers[0][9] = [9, 0, 0, 0];
+  const exp = JSON.parse(JSON.stringify(store.exportProfile()));
+  assert.equal(exp.format, 'monsgeek-m1-profilo');
+  assert.ok(exp.macros[0], 'macro usata esportata');
+  let counts = store.importProfile(exp);
+  assert.deepEqual(counts, { keys: 0, keymap: 0, macros: 0 });
+  assert.equal(store.dirtyCount(), 0);
+  exp.keymap[0][3] = [0, 0, 0x04, 0];
+  exp.keys[14].travel = 0.5;
+  const undoBefore = store.undoStack.length;
+  counts = store.importProfile(exp);
+  assert.equal(counts.keymap, 1);
+  assert.equal(counts.keys, 1);
+  assert.equal(store.dirtyCount(), 2);
+  assert.equal(store.undoStack.length, undoBefore + 1, 'un solo passo di annulla');
+  assert.throws(() => store.importProfile({ format: 'altro' }), /non riconosciuto/);
+  assert.throws(() => store.importProfile({ ...exp, deviceId: 999 }), /altra tastiera/);
+  assert.throws(() => store.importProfile({ ...exp, keymap: [{ 3: [0, 0, 999, 0] }] }), /non valida/);
 });

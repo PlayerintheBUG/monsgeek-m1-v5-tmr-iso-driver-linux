@@ -26,6 +26,10 @@ export const OP = {
   SET_MAGNETISM_REPORT: 0x1B,
   SET_KEYMATRIX: 0x0A,
   GET_KEYMATRIX: 0x8A,
+  SET_MACRO: 0x0B,
+  GET_MACRO: 0x8B,
+  SET_FN: 0x10,
+  GET_FN: 0x90,
   GET_REPORT: 0x83,
   GET_DEBOUNCE: 0x86,
   GET_KBOPTION: 0x89,
@@ -628,27 +632,191 @@ export function keymapEntryHid(entry) {
   return t === 0 && a === 0 && c === 0 && b !== 0 ? b : null;
 }
 
-export const MOD_NAMES = ["L Ctrl", "L Shift", "L Alt", "L Win", "R Ctrl", "R Shift", "R Alt", "R Win"];
+// ---------------------------------------------------------------------------
+// Funzioni speciali (tabelle della webapp ufficiale, verificate sui tipi del
+// firmware): id interno -> voce da 4 byte. Nomi leggibili in keycodes/i18n.
+// ---------------------------------------------------------------------------
+export const ACTIONS = {
+  media: {
+    playPause: [3, 0, 205, 0], prevTrack: [3, 0, 182, 0], nextTrack: [3, 0, 181, 0], stop: [3, 0, 183, 0],
+    mute: [3, 0, 226, 0], volumeDown: [3, 0, 234, 0], volumeUp: [3, 0, 233, 0],
+    player: [3, 0, 131, 1], calculator: [3, 0, 146, 1], mail: [3, 0, 138, 1], myComputer: [3, 0, 148, 1],
+    search: [3, 0, 33, 2], browserHome: [3, 0, 35, 2], browserBack: [3, 0, 36, 2], browserRefresh: [3, 0, 39, 2],
+    brightnessDown: [3, 0, 112, 0], brightnessUp: [3, 0, 111, 0],
+  },
+  mouse: {
+    mouseLeft: [1, 0, 240, 0], mouseRight: [1, 0, 241, 0], mouseMiddle: [1, 0, 242, 0],
+    mouseBack: [1, 0, 243, 0], mouseForward: [1, 0, 244, 0],
+    wheelUp: [1, 0, 245, 1], wheelDown: [1, 0, 245, 255],
+    moveLeft: [1, 0, 246, 251], moveRight: [1, 0, 246, 5], moveUp: [1, 0, 247, 251], moveDown: [1, 0, 247, 5],
+  },
+  system: {
+    fn: [10, 1, 0, 0], profileNext: [8, 0, 1, 0], profilePrev: [8, 0, 2, 0], profileLoop: [8, 0, 3, 0],
+    profile1: [8, 0, 4, 0], profile2: [8, 0, 4, 1], profile3: [8, 0, 4, 2], profile4: [8, 0, 4, 3],
+    sysPower: [2, 0, 129, 0], sysSleep: [2, 0, 130, 0], sysWake: [2, 0, 131, 0],
+    lockScreen: [0, 0, 227, 15], showDesktop: [0, 0, 227, 7], fileExplorer: [0, 0, 227, 8],
+    taskManager: [0, 224, 225, 41], copy: [0, 0, 224, 6], paste: [0, 0, 224, 25], cut: [0, 0, 224, 27],
+  },
+};
+
+const sameEntry = (a, b) => a.length === 4 && a.every((v, i) => v === b[i]);
+
+/** { group, id } della funzione speciale corrispondente alla voce, o null. */
+export function findAction(entry) {
+  for (const [group, items] of Object.entries(ACTIONS)) {
+    for (const [id, e] of Object.entries(items)) if (sameEntry(entry, e)) return { group, id };
+  }
+  return null;
+}
+
+/** Modalità di riproduzione di una macro nella voce [9, modo, indice, 0]. */
+export const MACRO_MODES = ["repeat", "toggle", "hold"]; // 0 N volte, 1 avvia/ferma, 2 finché premuto
 
 /**
  * Interpreta una voce del keymap:
- * { type: 'key', hid } | { type: 'combo', mods: [nomi], hid, hid2 } |
- * { type: 'disabled' } | { type: 'mouse' | 'macro' | 'snap' | 'modtap' | 'special', raw, ... }
+ * { type: 'key', hid } | { type: 'combo', keys: [hid…] } | { type: 'disabled' } |
+ * { type: 'action', group, id } | { type: 'macro', index, mode } |
+ * { type: 'snap', hid } | { type: 'modtap', hid, hid2, timeMs } | { type: 'special' }  (+ raw)
+ * Tipo 0 = fino a tre codici tasto [0, k1, k2, k3] premuti insieme (combinazione);
+ * il tasto normale di fabbrica è [0, 0, hid, 0].
  */
 export function parseKeymapEntry(entry) {
   const raw = Array.isArray(entry) ? entry.slice(0, 4) : [0, 0, 0, 0];
   const [t, a, b, c] = raw;
+  const act = findAction(raw);
+  if (act) return { type: "action", ...act, raw };
   if (t === 0) {
     if (a === 0 && b === 0 && c === 0) return { type: "disabled", raw };
     if (a === 0 && c === 0) return { type: "key", hid: b, raw };
-    const mods = MOD_NAMES.filter((_, i) => a & (1 << i));
-    return { type: "combo", mods, hid: b, hid2: c, raw };
+    return { type: "combo", keys: [a, b, c].filter((k) => k !== 0), raw };
   }
-  if (t === 1) return { type: "mouse", raw };
-  if (t === 9) return { type: "macro", index: b, mode: a, raw };
+  if (t === 9) return { type: "macro", index: b, mode: MACRO_MODES[a] ?? "repeat", raw };
   if (t === 22 && ![4, 6, 7].includes(a)) return { type: "snap", hid: b, raw };
   if (t === 24) return { type: "modtap", hid: a, hid2: b, timeMs: c * 10, raw };
   return { type: "special", raw };
+}
+
+/** Voce combinazione: 1–3 codici tasto premuti insieme. */
+export function comboEntry(keys) {
+  const ks = (keys || []).filter((k) => k);
+  if (ks.length < 1 || ks.length > 3) throw new Error("comboEntry: da 1 a 3 tasti");
+  ks.forEach((k, i) => assertInt(`keys[${i}]`, k, 1, 255));
+  if (ks.length === 1) return [0, 0, ks[0], 0];
+  if (ks.length === 2) return [0, 0, ks[0], ks[1]];
+  return [0, ks[0], ks[1], ks[2]];
+}
+
+/** Voce macro. */
+export function macroEntry(index, mode = "repeat") {
+  assertInt("macro", index, 0, MACRO_COUNT - 1);
+  const m = MACRO_MODES.indexOf(mode);
+  if (m < 0) throw new Error(`macroEntry: modo sconosciuto "${mode}"`);
+  return [9, m, index, 0];
+}
+
+// ---------------------------------------------------------------------------
+// Livello Fn (V501, 2026-12-20). GET 0x90 [0x90, sistema, layer, 0xFF, pagina]
+// legge dalla flash 0x0802A800 + sistema*0x400 + layer*0x200 + pagina*64.
+// SET 0x10 [0x10, sistema, layer, indice, 0, 0, 0, (ck), a, b, c, d] scrive la
+// tabella RAM del sistema (0 Windows, 1 Mac) e la salva nel layer indicato;
+// il firmware usa il layer = impostazione "indice Fn" (kbOption.fnIndex).
+// ---------------------------------------------------------------------------
+export function fnSysForOs(os) { return os === 1 ? 1 : 0; }
+
+export function qFnLayer(sys, layer = 0) {
+  assertInt("sistema", sys, 0, 1);
+  assertInt("layer", layer, 0, 1);
+  return Array.from({ length: KEYMAP_PAGES }, (_, page) => query(OP.GET_FN, sys, layer, 0xFF, page));
+}
+
+export function sFnKey(sys, layer, index, entry) {
+  assertInt("sistema", sys, 0, 1);
+  assertInt("layer", layer, 0, 1);
+  assertInt("index", index, 0, 125);
+  if (!Array.isArray(entry) || entry.length !== 4) throw new Error("sFnKey: entry deve avere 4 byte");
+  entry.forEach((v, i) => assertInt(`entry[${i}]`, v, 0, 255));
+  return setFrame(OP.SET_FN, [sys, layer, index, 0, 0, 0, 0, ...entry], "bit7");
+}
+
+// ---------------------------------------------------------------------------
+// Macro (V501, 2026-12-20). 50 macro da 256 byte in flash (0x0802B800).
+// GET 0x8B [0x8B, macro, pagina 0..3] → 64 B. SET 0x0B [0x0B, macro, pagina,
+// 56, ultimo, 0, 0, (ck), 56 byte]: 5 pagine (280 B, oltre 256 zeri), "ultimo"
+// sulla pagina 4 fa salvare. Si mandano sempre tutte e 5 le pagine: il buffer
+// del firmware conserva i dati della macro precedente.
+// Formato: [ripetizioni LE16] poi eventi:
+//   [codice, 0x80|ritardo] (ritardo 1..127 ms, 0x80 = premuto) oppure
+//   [codice, 0x80|0, ritardo LE16] per ritardi >= 128 ms (o 0);
+//   codice 4..239 tasto HID, 240..244 tasto mouse (sx, dx, centrale, indietro, avanti).
+// Fine: [0,0,0,0] (o 0xFF di flash cancellata).
+// ---------------------------------------------------------------------------
+export const MACRO_COUNT = 50;
+export const MACRO_BYTES = 256;
+export const MOUSE_BUTTON_CODES = { left: 240, right: 241, middle: 242, back: 243, forward: 244 };
+
+export function qMacro(index) {
+  assertInt("macro", index, 0, MACRO_COUNT - 1);
+  return Array.from({ length: 4 }, (_, page) => query(OP.GET_MACRO, index, page));
+}
+
+/**
+ * 256 byte -> { repeat, events: [{ kind: 'key'|'mouse', code, down, delay }] }
+ * Una macro vuota (tutti 0 o 0xFF) dà events = [].
+ */
+export function decMacro(bytes) {
+  needBytes(bytes, 6, "decMacro");
+  const b = [...bytes].map(Number);
+  if (b.slice(0, 6).every((x) => x === 0xFF)) return { repeat: 1, events: [], ended: true };
+  const repeat = b[0] | (b[1] << 8);
+  const events = [];
+  let ended = false;
+  let i = 2;
+  while (i + 1 < b.length) {
+    const code = b[i];
+    const flag = b[i + 1];
+    if ((code === 0 && flag === 0) || code === 0xFF) { ended = true; break; }
+    let delay = flag & 0x7F;
+    let size = 2;
+    if (delay === 0) {
+      if (i + 3 >= b.length) break;
+      delay = b[i + 2] | (b[i + 3] << 8);
+      size = 4;
+    }
+    const down = (flag & 0x80) !== 0;
+    if (code >= 240 && code <= 244) events.push({ kind: "mouse", code, down, delay });
+    else if (code >= 4 && code <= 239) events.push({ kind: "key", code, down, delay });
+    else { ended = true; break; } // 249 (movimento mouse) e altro: non gestiti
+    i += size;
+  }
+  return { repeat: repeat || 1, events, ended };
+}
+
+/** { repeat, events } -> 256 byte. Errore se non entra. */
+export function encMacro(macro) {
+  const repeat = macro?.repeat ?? 1;
+  assertInt("ripetizioni", repeat, 1, 65535);
+  const out = [repeat & 255, repeat >> 8];
+  for (const [n, ev] of (macro?.events ?? []).entries()) {
+    if (!ev || (ev.kind !== "key" && ev.kind !== "mouse")) throw new Error(`encMacro: evento ${n} non valido`);
+    if (ev.kind === "key") assertInt(`evento ${n}: tasto`, ev.code, 4, 239);
+    else assertInt(`evento ${n}: tasto mouse`, ev.code, 240, 244);
+    assertInt(`evento ${n}: ritardo`, ev.delay, 0, 65535);
+    const d = ev.down ? 0x80 : 0;
+    if (ev.delay >= 1 && ev.delay <= 127) out.push(ev.code, d | ev.delay);
+    else out.push(ev.code, d, ev.delay & 255, ev.delay >> 8);
+  }
+  if (out.length + 4 > MACRO_BYTES) throw new Error(`encMacro: macro troppo lunga (${out.length + 4} byte, massimo ${MACRO_BYTES})`);
+  while (out.length < MACRO_BYTES) out.push(0);
+  return out;
+}
+
+/** 5 frame SET_MACRO per la macro `index` (256 byte già codificati). */
+export function sMacro(index, bytes) {
+  assertInt("macro", index, 0, MACRO_COUNT - 1);
+  if (!Array.isArray(bytes) || bytes.length !== MACRO_BYTES) throw new Error("sMacro: servono 256 byte");
+  const padded = [...bytes, ...new Array(5 * 56 - MACRO_BYTES).fill(0)];
+  return Array.from({ length: 5 }, (_, page) =>
+    setFrame(OP.SET_MACRO, [index, page, 56, page === 4 ? 1 : 0, 0, 0, 0, ...padded.slice(page * 56, page * 56 + 56)], "bit7"));
 }
 
 /**

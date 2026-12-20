@@ -1,6 +1,6 @@
 // Pannello "Profili": i 4 profili della tastiera. Il cambio profilo
 // (store.switchProfile, 0x04) è un'azione immediata: non passa dalla bozza
-// né dal pulsante Applica. Fase 1: esportazione/importazione/copia in arrivo.
+// né dal pulsante Applica. Esporta/importa/copia passano dalla bozza.
 
 import { addStrings } from '../i18n.js';
 
@@ -16,9 +16,17 @@ addStrings('it', {
     travelMin: 'Corsa minima',
     travelMax: 'Corsa massima',
     lightMode: 'Modalità luce',
-    comingExport: 'Esporta profilo su file',
-    comingImport: 'Importa profilo da file',
-    comingCopy: 'Copia profilo',
+    file: 'File e copia',
+    fileLead: 'Il file contiene corse, modalità, luci, keymap (con gli step DKS/Mod-Tap) e le macro usate dal profilo attivo. Livello Fn e immagini utente valgono per tutti i profili e non sono inclusi.',
+    exportBtn: 'Esporta su file',
+    importBtn: 'Importa da file…',
+    copyTo: 'Copia nel profilo…',
+    exported: 'Profilo esportato: {name}',
+    imported: 'Importato in bozza: {keys} valori dei tasti, {keymap} voci di keymap, {macros} macro. Premi Applica per scriverlo.',
+    importNothing: 'Il file è uguale al profilo attivo: nessuna modifica.',
+    importError: 'Importazione non riuscita: {err}',
+    copied: 'Profilo {from} copiato in bozza sul profilo {to}: premi Applica per scriverlo.',
+    copyConfirm: 'Passare al profilo {to} e caricarvi in bozza il profilo {from}? Le modifiche non applicate andranno perse.',
   },
 });
 addStrings('en', {
@@ -33,9 +41,17 @@ addStrings('en', {
     travelMin: 'Min travel',
     travelMax: 'Max travel',
     lightMode: 'Light mode',
-    comingExport: 'Export profile to file',
-    comingImport: 'Import profile from file',
-    comingCopy: 'Copy profile',
+    file: 'File and copy',
+    fileLead: 'The file contains travels, modes, lights, keymap (with DKS/Mod-Tap steps) and the macros used by the active profile. The Fn layer and user pictures apply to all profiles and are not included.',
+    exportBtn: 'Export to file',
+    importBtn: 'Import from file…',
+    copyTo: 'Copy to profile…',
+    exported: 'Profile exported: {name}',
+    imported: 'Imported into the draft: {keys} key values, {keymap} keymap entries, {macros} macros. Press Apply to write it.',
+    importNothing: 'The file matches the active profile: no changes.',
+    importError: 'Import failed: {err}',
+    copied: 'Profile {from} copied into the draft of profile {to}: press Apply to write it.',
+    copyConfirm: 'Switch to profile {to} and load profile {from} into its draft? Unapplied changes will be lost.',
   },
 });
 
@@ -94,11 +110,58 @@ export function mount(el, ctx) {
     h('div', { class: 'card' },
       h('dl', { class: 'kv' }, ...row('rtKeys'), ...row('travelAvg'), ...row('travelMin'), ...row('travelMax'), ...row('lightMode')))));
 
-  // -------------------------------------------------------- in arrivo
-  const comingRow = (key) => h('div', { style: 'display:flex;justify-content:space-between;gap:10px;padding:3px 0' },
-    h('span', { text: t(key) }), h('span', { class: 'badge warn', text: t('common.phase2') }));
-  el.append(section('common.phase2',
-    comingRow('profiles.comingExport'), comingRow('profiles.comingImport'), comingRow('profiles.comingCopy')));
+  // ------------------------------------------------- esporta/importa/copia
+  const exportBtn = h('button', { class: 'ghost', text: t('profiles.exportBtn') });
+  const importBtn = h('button', { class: 'ghost', text: t('profiles.importBtn') });
+  const fileInput = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none' });
+  const copySel = h('select', {}, h('option', { value: '', text: t('profiles.copyTo') }),
+    ...[0, 1, 2, 3].map((p) => h('option', { value: String(p), text: t('profiles.name', { n: p + 1 }) })));
+  el.append(section('profiles.file',
+    h('div', { class: 'card', style: 'display:grid;gap:10px' },
+      h('div', { style: 'color:var(--muted);font-size:12.5px', text: t('profiles.fileLead') }),
+      h('div', { class: 'chips' }, exportBtn, importBtn, copySel, fileInput))));
+
+  exportBtn.onclick = () => {
+    const data = store.exportProfile();
+    const stamp = data.exportedAt.slice(0, 16).replace(/[:T]/g, '-');
+    const name = `m1-profilo${store.profile + 1}-${stamp}.json`;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
+    const a = h('a', { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    ctx.toast(t('profiles.exported', { name }), 'good', 3500);
+  };
+  importBtn.onclick = () => fileInput.click();
+  fileInput.onchange = async () => {
+    const f = fileInput.files?.[0];
+    fileInput.value = '';
+    if (!f) return;
+    try {
+      const counts = store.importProfile(JSON.parse(await f.text()));
+      if (!counts.keys && !counts.keymap && !counts.macros && !store.dirtyCount()) ctx.toast(t('profiles.importNothing'), '', 3500);
+      else ctx.toast(t('profiles.imported', counts), 'good', 6000);
+    } catch (e) {
+      ctx.toast(t('profiles.importError', { err: e.message }), 'bad', 6000);
+    }
+  };
+  copySel.onchange = async () => {
+    const to = Number(copySel.value);
+    copySel.value = '';
+    if (!Number.isInteger(to) || to === store.profile || store.busy || !store.connected) return;
+    const from = store.profile;
+    if (!confirm(t('profiles.copyConfirm', { from: from + 1, to: to + 1 }))) return;
+    const data = store.exportProfile();
+    await store.switchProfile(to);
+    if (store.profile !== to) return;
+    try {
+      store.importProfile({ ...data, profile: to });
+      ctx.toast(t('profiles.copied', { from: from + 1, to: to + 1 }), 'good', 6000);
+    } catch (e) {
+      ctx.toast(t('profiles.importError', { err: e.message }), 'bad', 6000);
+    }
+  };
 
   // ------------------------------------------------------------- update
   function update() {

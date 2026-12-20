@@ -1,7 +1,7 @@
 // Pannello "Luci": impostazioni LED principali (0x07) in bozza via store.setLed.
-// Fase 1: solo i comandi verificati in PROTOCOLLO.md. musicSync e screenColor
-// sono mostrati disattivati con badge "In arrivo". Nessuna scrittura diretta:
-// tutto passa dalla bozza e dal pulsante Applica.
+// Tutto passa dalla bozza e dal pulsante Applica, tranne le luci reattive
+// (musica / colore dello schermo): sono un flusso continuo calcolato dal
+// driver (op WS "reactive", 0x0D/0x0E) e partono/si fermano subito.
 
 import { addStrings } from '../i18n.js';
 
@@ -10,6 +10,14 @@ addStrings('it', {
     title: 'Luci',
     lead: 'Modalità, luminosità, velocità e colore delle luci principali. Le modifiche finiscono in bozza: premi Applica per scriverle sulla tastiera.',
     noticePreview: "L'anteprima sulla tastiera 3D è simulata: l'effetto reale lo calcola la tastiera.",
+    reactive: 'Luci reattive',
+    reactiveLead: 'Il driver ascolta l’audio del computer (musica) o il colore medio dello schermo e lo manda alla tastiera in continuo, anche a browser chiuso. Partono subito, senza Applica; “Ferma” rimette le luci di prima.',
+    reactiveStop: 'Ferma',
+    reactiveOff: 'Spente',
+    reactiveWait: 'Attendere…',
+    reactiveOn: '{mode} attiva · {hz} aggiornamenti/s',
+    reactivePortal: 'Scegli lo schermo da condividere nella finestra del sistema.',
+    reactiveError: 'Luci reattive: {err}',
     modes: 'Modalità',
     adjust: 'Regolazione',
     brightness: 'Luminosità',
@@ -18,8 +26,6 @@ addStrings('it', {
     rainbow: 'Arcobaleno',
     custom: 'Personalizzato',
     options: 'Opzioni',
-    comingSide: 'Luci laterali',
-    comingMusic: 'Sincronia musica e colore dello schermo',
     perKeyTitle: 'Colori per tasto',
     perKeyLead: 'Le immagini utente sono salvate nella tastiera, non nel profilo: la modalità “Immagine utente” mostra una delle 5 immagini. Le modifiche finiscono in bozza: premi Applica per scriverle sulla tastiera e rileggerle.',
     showOn3d: 'Mostra sulla tastiera 3D',
@@ -58,6 +64,14 @@ addStrings('en', {
     title: 'Lighting',
     lead: 'Modes, brightness, speed and color of the main lights. Changes go to the draft: press Apply to write them to the keyboard.',
     noticePreview: 'The preview on the 3D keyboard is simulated: the real effect is computed by the keyboard.',
+    reactive: 'Reactive lights',
+    reactiveLead: 'The driver listens to the computer audio (music) or the average screen color and streams it to the keyboard, even with the browser closed. They start immediately, without Apply; “Stop” restores the previous lights.',
+    reactiveStop: 'Stop',
+    reactiveOff: 'Off',
+    reactiveWait: 'Please wait…',
+    reactiveOn: '{mode} active · {hz} updates/s',
+    reactivePortal: 'Choose the screen to share in the system window.',
+    reactiveError: 'Reactive lights: {err}',
     modes: 'Modes',
     adjust: 'Adjustment',
     brightness: 'Brightness',
@@ -66,8 +80,6 @@ addStrings('en', {
     rainbow: 'Rainbow',
     custom: 'Custom',
     options: 'Options',
-    comingSide: 'Side lighting',
-    comingMusic: 'Music sync and screen color',
     perKeyTitle: 'Per-key colors',
     perKeyLead: 'User pictures are stored in the keyboard, not in the profile: the “User picture” light mode shows one of 5 pictures. Changes go to the draft: press Apply to write them to the keyboard and read them back.',
     showOn3d: 'Show on 3D keyboard',
@@ -102,8 +114,11 @@ addStrings('en', {
   },
 });
 
-// Modalità non ancora verificate (fase 2, PROTOCOLLO.md).
-const PHASE2 = new Set(['musicSync', 'screenColor']);
+// Luci reattive: il driver imposta la modalità e invia i dati in streaming.
+const REACTIVE = { musicSync: 'music', screenColor: 'screen' };
+// Luci salvate prima di avviarle (sopravvive al cambio di scheda), per
+// ripristinarle quando si fermano.
+let ledBeforeReactive = null;
 
 // Colori predefiniti (PROTOCOLLO.md, opt 0..6).
 const PRESET_COLORS = ['#ff0000', '#ff8000', '#ffff00', '#00ff00', '#00ffff', '#0000ff', '#ff00ff'];
@@ -186,18 +201,87 @@ export function mount(el, ctx) {
   }
 
   for (const m of P.LIGHT_MODES) {
-    const disabled = PHASE2.has(m.key);
-    const prev = h('div', { class: `lights-prev${disabled ? ' disabled' : ''}` },
+    if (REACTIVE[m.key]) continue;
+    const prev = h('div', { class: 'lights-prev' },
       h('i', { class: `pv-${PREVIEW[m.key] ?? 'off'}` }));
     const nameRow = h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:6px' },
       h('span', { text: t(`lightMode.${m.key}`) }));
-    if (disabled) nameRow.append(h('span', { class: 'badge warn', text: t('common.phase2') }));
-    const card = h('div', { class: `card${disabled ? '' : ' selectable'}` }, prev, nameRow);
-    if (!disabled) card.onclick = () => selectMode(m);
+    const card = h('div', { class: 'card selectable' }, prev, nameRow);
+    card.onclick = () => selectMode(m);
     cards.set(m.id, card);
     grid.append(card);
   }
   el.append(section('lights.modes', grid));
+
+  // ---------------------------------------------------- luci reattive
+  const reactiveState = h('span', { class: 'badge' });
+  const reactiveBtns = {};
+  const stopBtn = h('button', { class: 'ghost', text: t('lights.reactiveStop') });
+  let reactiveMode = 'off';
+  let reactiveHz = 0;
+  let reactiveBusy = false;
+  for (const [key, mode] of Object.entries(REACTIVE)) {
+    const b = h('button', { class: 'chip', text: t(`lightMode.${key}`) });
+    b.onclick = () => startReactive(mode);
+    reactiveBtns[mode] = b;
+  }
+  el.append(section('lights.reactive',
+    h('div', { class: 'card', style: 'display:grid;gap:10px' },
+      h('div', { style: 'color:var(--muted);font-size:12.5px', text: t('lights.reactiveLead') }),
+      h('div', { class: 'chips' }, reactiveBtns.music, reactiveBtns.screen, stopBtn),
+      h('div', {}, reactiveState))));
+
+  function renderReactive() {
+    for (const [mode, b] of Object.entries(reactiveBtns)) {
+      b.classList.toggle('active', reactiveMode === mode);
+      b.disabled = reactiveBusy || !store.connected;
+    }
+    stopBtn.disabled = reactiveBusy || reactiveMode === 'off';
+    reactiveState.className = `badge${reactiveMode === 'off' ? '' : ' accent'}`;
+    reactiveState.textContent = reactiveBusy ? t('lights.reactiveWait')
+      : reactiveMode === 'off' ? t('lights.reactiveOff')
+        : t('lights.reactiveOn', { mode: t(`lightMode.${reactiveMode === 'music' ? 'musicSync' : 'screenColor'}`), hz: reactiveHz });
+  }
+  async function refreshReactive() {
+    try {
+      const s = await ctx.api.reactiveStatus();
+      reactiveMode = s.mode; reactiveHz = s.hz;
+    } catch { /* driver offline: resta com'è */ }
+    renderReactive();
+  }
+  async function startReactive(mode) {
+    if (reactiveBusy) return;
+    reactiveBusy = true; renderReactive();
+    try {
+      if (reactiveMode === 'off') ledBeforeReactive = structuredClone(store.device.led);
+      if (mode === 'screen') ctx.toast(t('lights.reactivePortal'), '', 6000);
+      await ctx.api.reactive(mode);
+      reactiveMode = mode;
+    } catch (e) {
+      ctx.toast(t('lights.reactiveError', { err: e.message }), 'bad', 7000);
+    }
+    reactiveBusy = false;
+    await refreshReactive();
+  }
+  stopBtn.onclick = async () => {
+    if (reactiveBusy) return;
+    reactiveBusy = true; renderReactive();
+    try {
+      await ctx.api.reactive('off');
+      // il driver lascia la modalità musica/schermo: si rimettono le luci di prima
+      if (ledBeforeReactive && !REACTIVE[P.LIGHT_MODES.find((m) => m.id === ledBeforeReactive.mode)?.key]) {
+        await ctx.api.send(P.sLedParam(ledBeforeReactive));
+        store.device.led = ledBeforeReactive;
+      }
+      ledBeforeReactive = null;
+    } catch (e) {
+      ctx.toast(t('lights.reactiveError', { err: e.message }), 'bad', 7000);
+    }
+    reactiveBusy = false;
+    await refreshReactive();
+  };
+  const hzTimer = setInterval(() => { if (reactiveMode !== 'off') refreshReactive(); }, 2000);
+  refreshReactive();
 
   // ------------------------------------------------- luminosità/velocità
   function sliderField(labelKey, onCommit) {
@@ -516,12 +600,6 @@ export function mount(el, ctx) {
 
   syncPreview();
 
-  // --------------------------------------------------------- in arrivo
-  const comingRow = (key) => h('div', { style: 'display:flex;justify-content:space-between;gap:10px;padding:3px 0' },
-    h('span', { text: t(key) }), h('span', { class: 'badge warn', text: t('common.phase2') }));
-  el.append(section('common.phase2',
-    comingRow('lights.comingSide'), comingRow('lights.comingMusic')));
-
   // ------------------------------------------------------------- update
   function update() {
     previewNotice.hidden = store.led?.mode === 13;
@@ -569,6 +647,7 @@ export function mount(el, ctx) {
       brushOn = false;
       eyedropper = false;
       kb.setUserPicPreview(null);
+      clearInterval(hzTimer);
     },
   };
 }

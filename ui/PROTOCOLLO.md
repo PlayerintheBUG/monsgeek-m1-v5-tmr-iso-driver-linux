@@ -130,17 +130,28 @@ decoder della webapp ufficiale:
 
 | Tipo | Significato |
 |---|---|
-| `0` | tastiera: `[0, maschera modificatori, hid, hid2]`; tasto normale `[0, 0, hid, 0]`, `[0,0,0,0]` = disattivato |
-| `1` | mouse |
-| `9` | macro `[9, modo, indice, 0]` |
+| `0` | tastiera: fino a 3 codici HID premuti insieme. Tasto normale `[0, 0, hid, 0]`, due tasti `[0, 0, k1, k2]` (Win+L = `[0,0,0xE3,0x0F]`), tre `[0, k1, k2, k3]` (Ctrl+Shift+Esc = `[0,0xE0,0xE1,0x29]`); `[0,0,0,0]` = disattivato |
+| `1` | mouse `[1, 0, codice, v]`: 240–244 pulsanti (sin., des., centrale, indietro, avanti), 245 rotella (v = 1 su, 255 giù), 246–248 movimento |
+| `2` | sistema `[2, 0, 129..131, 0]` (spegni, sospendi, riattiva) |
+| `3` | consumer/multimedia `[3, 0, usage lo, usage hi]` (es. Volume+ `[3,0,0xE9,0]`, Play/Pausa `[3,0,0xCD,0]`) |
+| `8` | profilo `[8, 0, n, x]` (successivo, precedente, a rotazione, profilo 1–4) |
+| `9` | macro `[9, modo, indice, 0]`, modo 0 = ripeti N volte, 1 = avvia/ferma, 2 = finché premuto |
+| `10` | funzioni della tastiera (`[10,1,0,0]` = Fn) |
 | `22` | snap `[22, n, hid, 0]` |
 | `24` | mod-tap `[24, hid, hid2, tempo/10]` |
-| altri | funzioni speciali (multimedia, Fn…), mostrate in esadecimale |
+| altri | funzioni speciali (es. tipo 14 nel livello Fn), mostrate in esadecimale |
 
-**Attenzione:** la prima versione della UI scriveva `[0, hid, 0, 0]`, ma il byte 1
-è la maschera dei modificatori (`0x04` = Alt sinistro), quindi Caps → A sarebbe
-diventato Alt. Corretto in `[0, 0, hid, 0]`; la lettura del 2026-12-20 mostra che
-nessun tasto era stato rimappato con la codifica sbagliata.
+Le azioni multimedia/mouse/sistema sono quelle delle tabelle della webapp
+ufficiale (`ACTIONS` in `js/protocol.js`).
+
+**Correzione (2026-12-20):** in una prima versione di questo documento il byte 1
+era descritto come "maschera dei modificatori" (`[0, hid, 0, 0]` = Alt). Non è
+così: le tabelle della webapp ufficiale mostrano che il byte 1 è un normale
+codice HID (il primo di tre). `[0, hid, 0, 0]` è quindi lo stesso tasto spostato
+di posizione; la UI scrive comunque la forma canonica `[0, 0, hid, 0]`.
+
+Gli step di DKS (4 azioni), Mod-Tap (2) e Toggle (1) usano i layer 0..3 dello
+stesso indice: step N = layer N−1 (come `setKeyConfigSimple` della webapp).
 
 Firmware V501:
 - `0x8A` (handler `0x080140A6`) legge dalla **flash** a `0x08028800 + profilo*0x800 +
@@ -155,8 +166,60 @@ Firmware V501:
   singolo (profilo 0..3, indice 0..125, layer 0..3) e `0x8A` a blocchi (profilo
   0..3, pagina 0..7, layer 0..3).
 
-La UI legge il layer 0 del profilo attivo al caricamento e a ogni cambio profilo,
-e lo rilegge dopo "Applica": se un tasto non coincide resta in bozza.
+La UI legge i 4 layer del profilo attivo al caricamento e a ogni cambio profilo,
+e li rilegge dopo "Applica": se una voce non coincide resta in bozza.
+
+## Livello Fn (`0x90` [R], `0x10` [W], verificati il 2026-12-20)
+
+| Comando | Frame |
+|---|---|
+| `[0x90, sistema, layer, 0xFF, pagina 0..7]` | legge 64 B a `0x0802A800 + sistema*0x400 + layer*0x200 + pagina*0x40` |
+| `[0x10, sistema, layer, indice, 0, 0, 0, ck, a, b, c, d]` | scrive la voce da 4 B (stessa codifica del keymap) |
+
+- Sistema 0 = Windows, 1 = Mac (impostazione `kbOption.os`: 1 → Mac, il resto → Windows).
+  Il livello Fn è **globale**, non per profilo.
+- Handler `0x08006AA8`: a tasto singolo scrive nella tabella RAM del sistema
+  (`0x2000C954` Windows, `0x2000CB54` Mac) e imposta sempre il flag di
+  salvataggio `0x10`; né `indice` né il modo a blocchi hanno limiti.
+- Il salvataggio (`0x080074E8`) scrive le tabelle nel layer indicato
+  dall'impostazione "indice Fn" (`kbOption.fnIndex`, bit 0) e poi le ricarica da
+  lì (`0x080075C2`; idem all'avvio `0x08012D14`): la UI legge e scrive quel layer.
+- `traffic::validate_macro_fn`: `0x10` solo sistema ≤ 1, layer ≤ 1, indice ≤ 125;
+  `0x90` solo sistema ≤ 1, layer ≤ 1, `0xFF`, pagina ≤ 7.
+- Prova dal vivo: Fn+X = Volume+ scritto, riletto, tabella Mac e altri tasti
+  invariati, poi ripristinato byte per byte.
+
+## Macro (`0x8B` [R], `0x0B` [W], verificate il 2026-12-20)
+
+| Comando | Frame |
+|---|---|
+| `[0x8B, indice, pagina 0..3]` | legge 64 B a `0x0802B800 + indice*256 + pagina*64` |
+| `[0x0B, indice, pagina 0..4, len, ultimo, 0, 0, ck, dati…]` | pagine da 56 B; `ultimo = 1` sulla pagina 4 |
+
+- 50 macro da 256 B (come la webapp: `maxMacro = 50`).
+- Formato: ripetizioni u16 LE, poi eventi da 2 B `[codice, 0x80 (premuto) | ritardo 1..127 ms]`
+  oppure da 4 B `[codice, 0x80|0, ritardo LE16]` per gli altri ritardi; fine = `[0, 0]`;
+  `0xFF` = flash cancellata. Codici 4..239 = tasti HID, 240..244 = pulsanti del mouse.
+- Handler `0x08006D14`: copia `len` byte in un **unico** buffer RAM a `pagina*56`;
+  con `ultimo` il task `0x0800D904` salva nella pagina flash
+  `0x0802B800 + (indice>>3)*0x800`, offset `(indice&7)*256`.
+  **Nessun controllo su `indice`: da 64 in su si sovrascrivono le immagini utente
+  e la CALIBRAZIONE.** `traffic::validate_macro_fn` ammette solo `indice` < 50,
+  pagina ≤ 4, `len` 1..56 dentro i 280 B, `ultimo` ≤ 1 (lettura: `indice` < 50, pagina ≤ 3).
+- Un solo buffer: la UI manda le 5 pagine di una macro e aspetta prima della
+  successiva (come per le immagini utente).
+- Prova dal vivo: macro 3 scritta dall'interfaccia, riletta, poi cancellata;
+  macro 1, 2 e 4 invariate.
+
+## Luci reattive (`0x0D`, `0x0E`)
+
+- `0x0D` SET_AUDIO_VIZ: 16 livelli a payload+8, con modalità luci 22.
+- `0x0E` SET_SCREEN_COLOR `[r, g, b]`, con modalità luci 21.
+- Sono un flusso continuo (~30 Hz) calcolato dal driver (`crates/m1c-web/src/reactive`,
+  adattato da monsgeek-akko-linux, GPL-3.0): op WebSocket `reactive` / `reactive_status`.
+  I successi di `0x0D`/`0x0E` non vanno nel log del traffico.
+- `0x0F` (handler `0x08006E2C`) scrive in RAM a `pagina*56` senza limiti:
+  `traffic` ammette solo pagina ≤ 6.
 
 ## Impostazioni (lettura [R], scrittura [W] dal 2026-12-19)
 
@@ -193,5 +256,4 @@ fine della flash. Per questo `traffic::validate_userpic` ammette solo `img`
 0..4, la forma a blocchi (`0xFF`), pagine/lunghezze dentro i 384 B e `ultimo`
 solo sulla pagina 6 (stesso controllo sulla lettura `0x8C`).
 
-Macro (`0x0B`/`0x8B`), layer Fn (`0x10`/`0x90`) e modalità gamepad
-(`0x1D`/`0x9D`) restano [X].
+La modalità gamepad (`0x1D`/`0x9D`) resta [X].
