@@ -108,6 +108,26 @@ export class Api {
     return { mode: r.mode, hz: r.hz };
   }
 
+  /**
+   * Calibrazione (eseguita dal driver). start: fase a riposo di restMs ms
+   * (1500..5000), poi la tastiera passa alla fase "premuto". Ritorna
+   * { phase: 'idle'|'rest'|'press', elapsed }.
+   */
+  async calibrationStart(restMs = 2000) {
+    const r = await this.request({ op: 'calibration_start', rest_ms: restMs }, restMs + 10000);
+    return { phase: r.phase, elapsed: r.elapsed };
+  }
+
+  async calibrationFinish() {
+    const r = await this.request({ op: 'calibration_finish' }, 10000);
+    return { phase: r.phase, elapsed: r.elapsed };
+  }
+
+  async calibrationStatus() {
+    const r = await this.request({ op: 'calibration_status' });
+    return { phase: r.phase, elapsed: r.elapsed };
+  }
+
   async setDepthStream(on) {
     this.wantDepth = on;
     if (this.open) await this.request({ op: 'depth_stream', on });

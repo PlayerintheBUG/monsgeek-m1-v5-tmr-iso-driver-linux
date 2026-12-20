@@ -10,6 +10,7 @@
 //! Architettura: WEBDRIVER-PLAN.md §4 — owner task singola del transport
 //! (`owner.rs`), i servizi gRPC parlano solo con lei via mailbox.
 
+mod calibration;
 mod driver_svc;
 mod hid_svc;
 mod iot_manager_svc;
@@ -248,12 +249,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Stato delle luci reattive ("musica"/"colore schermo"): vive nel
         // server e viene condiviso con la UI via UiState.
         let reactive = reactive::Reactive::new(owner.clone());
+        // Calibrazione della corsa: sequenza 0x1C/0x1E eseguita dal server.
+        let calibration = calibration::Calibrazione::new(owner.clone());
         tokio::spawn(async move {
             if let Err(e) = ui_svc::serve(
                 ui_addr,
                 owner,
                 traffic,
                 reactive,
+                calibration,
                 ui_svc::ui_dir(),
                 vec![ui_port.to_string()],
                 ui_origins(ui_port),

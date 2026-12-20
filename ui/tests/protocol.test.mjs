@@ -554,3 +554,24 @@ test("impostazioni: frame e limiti", () => {
   assert.deepEqual(PX.sSleepTime(sl).frame, [0x11, 0, 0, 0, 0, 0, 0, 0, 0x78, 0, 0x78, 0, 0x0c, 3, 0x0c, 3]);
   assert.throws(() => PX.sSleepTime({ ...sl, bt: 70000 }));
 });
+
+test("calibrazione: solo letture 0xFE/0xFF, decodifica u16", async () => {
+  const P = await import("../js/protocol.js");
+  const q = P.qCalibration(P.CAL_SUB.PROGRESS);
+  assert.equal(q.length, 4);
+  assert.deepEqual(q[3].frame, [0xE5, 0xFE, 1, 3]);
+  assert.equal(q[0].op, "query");
+  assert.deepEqual(P.qCalibration(0xFF)[0].frame, [0xE5, 0xFF, 1, 0]);
+  assert.throws(() => P.qCalibration(0xFC), /0xFE o 0xFF/);
+  const bytes = new Array(256).fill(0);
+  bytes[0] = 0xF4; bytes[1] = 0x06; // 1780
+  bytes[30] = 0x4B; bytes[31] = 0x05; // tasto 15 = 1355
+  const v = P.decCalibration(bytes);
+  assert.equal(v.length, 128);
+  assert.equal(v[0], 1780);
+  assert.equal(v[15], 1355);
+  assert.throws(() => P.decCalibration(new Array(64).fill(0)), /256/);
+  // nessun builder per i comandi 0x1C/0x1E nel protocollo della UI
+  assert.equal(Object.values(P.OP).includes(0x1C), false);
+  assert.equal(Object.values(P.OP).includes(0x1E), false);
+});

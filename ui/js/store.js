@@ -43,6 +43,7 @@ export class Store {
     this.driverOnline = false;
     this.loading = false;
     this.busy = false; // applicazione in corso
+    this.calibrating = false; // calibrazione della corsa in corso (pannello Calibrazione)
     this.lastError = null;
 
     this.info = null; // { deviceId, fw, multiplier, precision, gamepad }
@@ -523,7 +524,8 @@ export class Store {
 
   // ------------------------------------------------------------- applica
   async apply() {
-    if (this.busy || !this.connected) return null;
+    // durante la calibrazione la tastiera non deve ricevere altre scritture
+    if (this.busy || !this.connected || this.calibrating) return null;
     const changes = this.changes();
     if (!changes.length) {
       // eventuali valori in bozza uguali al dispositivo: si ripulisce e basta

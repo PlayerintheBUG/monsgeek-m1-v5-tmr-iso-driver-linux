@@ -12,7 +12,7 @@ const DICT = {
       connected: 'Connessa',
       applying: 'Scrittura in corso…',
     },
-    tab: { keys: 'Tasti', macros: 'Macro', performance: 'Prestazioni', lights: 'Luci', profiles: 'Profili', settings: 'Impostazioni' },
+    tab: { keys: 'Tasti', macros: 'Macro', performance: 'Prestazioni', lights: 'Luci', profiles: 'Profili', settings: 'Impostazioni', calibration: 'Calibrazione' },
     draft: {
       none: 'Nessuna modifica',
       count: '{n} modifiche in bozza',
@@ -104,7 +104,7 @@ const DICT = {
       connected: 'Connected',
       applying: 'Writing…',
     },
-    tab: { keys: 'Keys', macros: 'Macros', performance: 'Performance', lights: 'Lighting', profiles: 'Profiles', settings: 'Settings' },
+    tab: { keys: 'Keys', macros: 'Macros', performance: 'Performance', lights: 'Lighting', profiles: 'Profiles', settings: 'Settings', calibration: 'Calibration' },
     draft: {
       none: 'No changes',
       count: '{n} pending changes',

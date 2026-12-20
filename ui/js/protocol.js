@@ -243,6 +243,36 @@ export function qMagnetismPages(sub) {
   return out;
 }
 
+// Calibrazione della corsa, SOLA LETTURA (0xE5, 4 pagine da 64 B, u16 LE):
+//   - sub 0xFE: corsa del tasto IN QUEL MOMENTO (circa 700 premuto a fondo,
+//     visto dal vivo): chi mostra l'avanzamento deve tenere il massimo per tasto.
+//     Il firmware salva il valore "premuto" solo se la corsa supera 500
+//     (0x0800DC60), quindi la soglia è 500 (il driver open source usa 300);
+//   - sub 0xFF: valore magnetico letto ora per ogni tasto (circa 1800 a riposo,
+//     scende premendo); 0xFE resta alla corsa massima vista anche fuori calibrazione.
+// I comandi di calibrazione (0x1C/0x1E) NON sono qui: li esegue il driver
+// (op WebSocket calibration_start / calibration_finish), sempre in ordine.
+export const CAL_SUB = { PROGRESS: 0xFE, REST: 0xFF };
+export const CAL_DONE_THRESHOLD = 500;
+
+export function qCalibration(sub) {
+  if (sub !== CAL_SUB.PROGRESS && sub !== CAL_SUB.REST) {
+    throw new Error(`qCalibration: sub deve essere 0xFE o 0xFF, ricevuto: ${sub}`);
+  }
+  const out = [];
+  for (let p = 0; p < 4; p++) out.push(query(OP.GET_MULTI_MAGNETISM, sub, 1, p));
+  return out;
+}
+
+/** 4 pagine concatenate (256 B) → 128 valori u16. */
+export function decCalibration(bytes) {
+  const len = bytes?.length ?? -1;
+  if (len !== 256) throw new Error(`decCalibration: attesi 256 byte, ricevuti ${len}`);
+  const out = new Array(128);
+  for (let i = 0; i < 128; i++) out[i] = bytes[2 * i] | (bytes[2 * i + 1] << 8);
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Decoder
 // ---------------------------------------------------------------------------

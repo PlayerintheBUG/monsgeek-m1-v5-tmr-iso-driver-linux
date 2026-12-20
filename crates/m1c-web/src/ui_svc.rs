@@ -36,6 +36,7 @@ use tracing::warn;
 
 use m1c_transport::ChecksumType;
 
+use crate::calibration::Calibrazione;
 use crate::owner::{DeviceEntry, DeviceOwner, OwnerEvent};
 use crate::reactive::{Modo, Reactive};
 use crate::traffic::{self, TrafficLog};
@@ -58,11 +59,12 @@ pub async fn serve(
     owner: DeviceOwner,
     traffic: TrafficLog,
     reactive: Reactive,
+    calibration: Calibrazione,
     dir: PathBuf,
     ports: Vec<String>,
     allowed: Vec<String>,
 ) -> Result<(), std::io::Error> {
-    let app = router(owner, traffic, reactive, dir, ports, allowed);
+    let app = router(owner, traffic, reactive, calibration, dir, ports, allowed);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await
 }
@@ -75,6 +77,7 @@ fn router(
     owner: DeviceOwner,
     traffic: TrafficLog,
     reactive: Reactive,
+    calibration: Calibrazione,
     dir: PathBuf,
     ports: Vec<String>,
     allowed: Vec<String>,
@@ -83,6 +86,7 @@ fn router(
         owner,
         traffic,
         reactive,
+        calibration,
         depth_clients: Arc::new(AtomicUsize::new(0)),
     };
     let security = Arc::new(Security { ports, allowed });
@@ -106,6 +110,8 @@ struct UiState {
     /// Stato delle luci reattive ("musica"/"colore schermo"): vive nel server,
     /// quindi lo streaming continua anche se il browser si chiude.
     reactive: Reactive,
+    /// Calibrazione della corsa (sequenza 0x1C/0x1E eseguita dal server).
+    calibration: Calibrazione,
     /// Client con `depth_stream` attivo: quando l'ultimo si stacca, il backend
     /// spegne il report di profondità sulla tastiera (`0x1B 0`), che il
     /// client aveva acceso con un normale `set`.
@@ -228,6 +234,14 @@ struct ClientMsg {
     on: Option<bool>,
     /// Modo richiesto dall'op `reactive`: `music`, `screen` o `off`.
     mode: Option<String>,
+    /// Durata della fase a riposo per `calibration_start` (ms, 1500..=5000).
+    rest_ms: Option<u64>,
+}
+
+/// Risposta con lo stato della calibrazione: `phase` = idle | rest | press.
+fn calibration_json(id: Option<u64>, c: &Calibrazione) -> String {
+    let (fase, secondi) = c.stato();
+    json!({"id": id, "ok": true, "phase": fase.as_str(), "elapsed": secondi}).to_string()
 }
 
 /// Parsing di un messaggio client. Se il JSON è leggibile ma lo schema no,
@@ -356,6 +370,25 @@ async fn handle_client_text(
                     let _ = tx.send(err_json(id, &e));
                 }
             }
+        }
+        Some("calibration_start") => {
+            // Le luci reattive inviano a ~30 Hz: si fermano prima di calibrare.
+            state.reactive.ferma().await;
+            let r = state.calibration.avvia(msg.rest_ms.unwrap_or(2000)).await;
+            let _ = tx.send(match r {
+                Ok(()) => calibration_json(id, &state.calibration),
+                Err(e) => err_json(id, &e),
+            });
+        }
+        Some("calibration_finish") => {
+            let r = state.calibration.termina().await;
+            let _ = tx.send(match r {
+                Ok(()) => calibration_json(id, &state.calibration),
+                Err(e) => err_json(id, &e),
+            });
+        }
+        Some("calibration_status") => {
+            let _ = tx.send(calibration_json(id, &state.calibration));
         }
         Some("reactive_status") => {
             let (modo, hz) = state.reactive.stato();
