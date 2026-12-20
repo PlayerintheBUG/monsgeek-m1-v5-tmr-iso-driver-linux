@@ -125,7 +125,7 @@ La codifica dei comandi sta in `ui/js/protocol.js` (vedi `ui/PROTOCOLLO.md`).
 ```bash
 cargo build --workspace
 cargo test --workspace       # 76 test (63 transport + 13 web)
-scripts/avvia-web.sh         # avvio web driver + webapp + browser
+scripts/start-web.sh         # avvio web driver + webapp + browser
 ```
 
 ## 6. Sicurezza della tastiera

@@ -74,14 +74,14 @@ automatic reconnection when the keyboard is unplugged and plugged back in.
 ```bash
 git clone https://github.com/PlayerintheBUG/monsgeek-m1-v5-tmr-iso-driver-linux.git
 cd monsgeek-m1-v5-tmr-iso-driver-linux
-scripts/installa.sh
+scripts/install.sh
 ```
 
 This builds the driver, installs it under `~/.local`, adds the
-**"MonsGeek M1 — Configuratore"** entry to the application menu and the
+**"MonsGeek M1 Configurator"** entry to the application menu and the
 `monsgeek-m1` command, and enables the user service `monsgeek-driver-web`
 (starts at login). Run it again after a `git pull`. To remove everything:
-`scripts/installa.sh --disinstalla`.
+`scripts/install.sh --uninstall`.
 
 Development:
 
@@ -93,21 +93,58 @@ node --test ui/tests/             # UI tests (protocol encoders, draft/apply log
 
 ## How it works
 
+Everything runs in **one local process, `m1c-web`**, started by the user service
+`monsgeek-driver-web`. The browser never touches the keyboard directly: it talks
+to `m1c-web` over loopback, and `m1c-web` turns each request into a 64-byte HID
+feature report on the keyboard's vendor interface.
+
 ```
-new UI (8090, HTTP + WebSocket) ─┐
-official web app (8088) ─gRPC-Web┤─► m1c-web ── whitelist + validation + log
-                                 │      │
-                                 │      ├─ reactive lighting (music / screen)
-                                 │      └─ calibration sequence
-                                 ▼
-                           m1c-transport ──► hidraw ──► keyboard
+  New configurator                      Official web app (optional)
+  127.0.0.1:8090 in the browser         offline copy on 8088, or app.monsgeek.com
+            │ HTTP + WebSocket                    │ gRPC-Web (3814 · 6015 · 3838)
+            ▼                                     ▼
+  ── m1c-web: one process, loopback only ────────────────────────────────────
+     UI server + WebSocket API                gRPC-Web services
+     reactive lighting · calibration          (3838 HID pass-through opens
+            │                                  its own hidraw handle)
+            ▼                                     │
+     write filter: whitelist · range checks · denylist · log
+            │                                     │
+            ▼                                     │
+     device owner: one thread, serialises         │
+     commands, hotplug, live key depth            │
+  ──────────┼─────────────────────────────────────┼──────────────────────────
+            ▼                                     ▼
+     m1c-transport ──► hidraw (vendor interface, 64-byte feature reports) ──► keyboard
 ```
+
+1. **New configurator (8090).** `m1c-web` serves the files in `ui/` and a
+   WebSocket. The page keeps every change in a **draft**; *Apply* turns the
+   draft into protocol frames (`ui/js/protocol.js`), sends them one by one and
+   then **reads the tables back** to confirm what the keyboard stored.
+2. **Write filter.** Every frame from any client goes through
+   `traffic::write_verdict`: only opcodes verified on V501 pass, with range
+   checks where the firmware has none; dangerous commands are always refused.
+   Every write is logged.
+3. **Device owner.** A single thread owns the keyboard connection: it
+   serialises all commands (so a query and its answer are never interleaved
+   with another client's), handles unplug/replug, and forwards the live
+   key-depth events to the UI.
+4. **Long-running jobs live in the driver**, not in the browser, so they keep
+   going when the page is closed: the reactive lighting stream (music
+   spectrum `0x0D`, screen color `0x0E`, ~30 frames/s) and the calibration
+   sequence (`0x1C`/`0x1E`, always in the safe order).
+5. **Official web app (optional).** The same process answers on the ports the
+   official app expects. Port 3814 goes through the device owner, 6015
+   is only a handshake; the HID pass-through on 3838 (the app's main path)
+   opens its own hidraw handle, behind the same write filter. Use one
+   configurator at a time.
 
 | Path | Role |
 |---|---|
 | `ui/` | New configurator: plain ES modules, no build step |
-| `crates/m1c-web` | Driver: serves the UI, WebSocket API, gRPC-Web for the official app, write filter |
-| `crates/m1c-transport` | HID library: discovery, transports, vendor protocol, depth stream |
+| `crates/m1c-web` | The driver process: UI server, WebSocket API, gRPC-Web services, write filter, device owner, reactive lighting, calibration |
+| `crates/m1c-transport` | HID library: discovery, transports, vendor protocol, checksums, depth stream |
 
 Protocol notes verified on firmware V501 (keymap, Fn layer, macros, lighting,
 calibration) are in [`ui/PROTOCOLLO.md`](ui/PROTOCOLLO.md); the architecture is
@@ -120,7 +157,7 @@ These documents are in Italian.
 `m1c-web` also answers on the ports the official MonsGeek web app expects
 (`3814` driver, `6015` IoT handshake, `3838` HID). Save your own copy of the
 web app (it is not included), point `WEBAPP_DIR` at it and run
-`scripts/avvia-web.sh`; or open `https://app.monsgeek.com` while the driver is
+`scripts/start-web.sh`; or open `https://app.monsgeek.com` while the driver is
 running. Extra origins: `M1C_WEB_EXTRA_ORIGINS`.
 
 ## Keyboard safety

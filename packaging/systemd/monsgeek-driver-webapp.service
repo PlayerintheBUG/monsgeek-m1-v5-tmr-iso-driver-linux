@@ -1,8 +1,8 @@
-# monsgeek-driver — webapp ufficiale MonsGeek dumpata, servita offline su 8088.
-# ⚠ Percorsi machine-specific (%h = home): adatta ExecStart/WorkingDirectory alla tua installazione.
-# Installa monsgeek-driver-web.service insieme a questo (vedi il suo header).
+# monsgeek-driver — your saved copy of the official MonsGeek web app, served offline on 8088.
+# ⚠ Machine-specific paths (%h = home): adjust ExecStart/WorkingDirectory to your setup.
+# Install monsgeek-driver-web.service together with this one (see its header).
 [Unit]
-Description=monsgeek-driver — webapp MonsGeek ufficiale offline (http://127.0.0.1:8088)
+Description=monsgeek-driver — official MonsGeek web app offline (http://127.0.0.1:8088)
 Requires=monsgeek-driver-web.service
 After=monsgeek-driver-web.service
 
