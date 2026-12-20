@@ -9,12 +9,12 @@ set -u
 PROJ="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$PROJ/target/release/m1c-web"
 # webapp dumpata (non inclusa): env WEBAPP_DIR, altrimenti cartella sorella
-# della repo, altrimenti il default storico dell'installazione dell'autore
+# della repo, altrimenti ~/monsgeek-webapp-portable
 if [ -z "${WEBAPP_DIR:-}" ]; then
   if [ -d "$PROJ/../monsgeek-webapp-portable" ]; then
     WEBAPP_DIR="$PROJ/../monsgeek-webapp-portable"
   else
-    WEBAPP_DIR="$HOME/monsgeek-tool/monsgeek-webapp-portable"
+    WEBAPP_DIR="$HOME/monsgeek-webapp-portable"
   fi
 fi
 LOG_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/only-dich"

@@ -47,7 +47,7 @@ keymap, aggiornamenti firmware (volutamente vietati).
 cargo build --release
 cargo test --workspace            # 76 test, non toccano la tastiera
 
-export WEBAPP_DIR=~/monsgeek-tool/monsgeek-webapp-portable   # la tua copia locale
+export WEBAPP_DIR=/percorso/di/monsgeek-webapp-portable   # la tua copia locale
 scripts/avvia-web.sh              # driver + webapp + browser
 scripts/avvia-web.sh status       # stato porte
 scripts/avvia-web.sh stop

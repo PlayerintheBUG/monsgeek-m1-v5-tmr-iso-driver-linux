@@ -3,9 +3,12 @@ Type=Application
 Name=MonsGeek M1 — Configuratore
 GenericName=Keyboard configuration
 Comment=Configura la MonsGeek M1 V5 TMR: tastiera 3D con profondità live, corse, Rapid Trigger, luci, profili
-Exec=/home/mattia/Scrivania/monsgeek-driver/scripts/apri-ui.sh
-Icon=input-keyboard
-Categories=Utility;Settings;HardwareSettings;
+# Esempio: scripts/installa.sh installa già questa voce e il lanciatore
+# `monsgeek-m1` in ~/.local/bin (che deve essere nel PATH). Senza installazione,
+# sostituisci Exec con il percorso di scripts/apri-ui.sh nella tua copia.
+Exec=monsgeek-m1
+Icon=monsgeek-m1
+Categories=Settings;HardwareSettings;
 Keywords=monsgeek;akko;m1;tastiera;keyboard;rgb;luci;profili;keymap;rapid trigger;
 Terminal=false
 StartupNotify=true

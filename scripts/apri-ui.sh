@@ -11,7 +11,7 @@ for _ in $(seq 1 30); do
   sleep 0.1
 done
 # Finestra "app" senza barre se c'è un browser Chromium; altrimenti il browser predefinito.
-for b in brave-origin-nightly brave brave-browser chromium chromium-browser google-chrome-stable google-chrome; do
+for b in brave brave-browser chromium chromium-browser google-chrome-stable google-chrome; do
   if command -v "$b" >/dev/null 2>&1; then
     exec "$b" --app="$URL" --class=m1-configuratore >/dev/null 2>&1
   fi
