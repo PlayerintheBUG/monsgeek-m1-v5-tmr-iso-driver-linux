@@ -51,7 +51,7 @@ button { font: inherit; color: inherit; }
 .brand svg { width: 30px; height: 30px; }
 .brand svg rect { fill: #161a20; stroke: var(--accent); stroke-width: 2; transition: stroke .3s; }
 .brand svg rect.k { fill: var(--accent); stroke: none; }
-.brand-title { font-weight: 700; letter-spacing: .02em; }
+.brand-title { font-weight: 700; letter-spacing: .02em; white-space: nowrap; }
 .brand-sub { color: var(--muted); font-size: 12px; margin-top: -2px; }
 
 .status {
@@ -254,9 +254,31 @@ button.chip.active { background: color-mix(in srgb, var(--accent) 16%, transpare
 .toast.warn { border-color: rgba(251, 191, 36, .45); }
 @keyframes toastin { from { opacity: 0; transform: translateY(8px); } }
 
+/* ------------------------------------------------------------ keycap */
+.keycap-drop {
+  display: grid; place-items: center; padding: 18px 12px; text-align: center;
+  border: 1px dashed var(--line-2); border-radius: var(--radius-sm); color: var(--muted);
+  font-size: 12.5px; cursor: pointer; transition: border-color .15s, color .15s;
+}
+.keycap-drop:hover { border-color: var(--accent); color: var(--text); }
+.keycap-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.keycap-thumb {
+  display: inline-grid; place-items: center; min-width: 64px; min-height: 44px; padding: 4px;
+  border: 1px solid var(--line); border-radius: 8px; color: var(--dim); font-size: 12px;
+  background: repeating-conic-gradient(#1a1e25 0% 25%, #14181d 0% 50%) 0 0 / 12px 12px;
+}
+.keycap-thumb canvas { display: block; border-radius: 4px; }
+button.chip.keycap-thumb-btn { padding: 4px; height: auto; line-height: 0; }
+
+@media (max-width: 1680px) {
+  .topbar { gap: 12px; }
+  .tabs { gap: 2px; }
+  .tabs button { padding: 7px 11px; }
+  .draft-count:not(.dirty) { display: none; }
+}
 @media (max-width: 1420px) {
   .brand-sub { display: none; }
-  .tabs button { padding: 7px 12px; }
+  .tabs button { padding: 7px 9px; font-size: 13px; }
   .status .label { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
 }
 @media (max-width: 1260px) {
