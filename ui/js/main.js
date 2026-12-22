@@ -3,6 +3,7 @@
 import { Api } from './api.js';
 import { Store } from './store.js';
 import { Keyboard3D } from './keyboard3d.js';
+import { KeycapStore } from './keycaps.js';
 import { Inspector } from './inspector.js';
 import { t, tn, getLang, setLang, onLangChange, translateDom, addStrings } from './i18n.js';
 import * as P from './protocol.js';
@@ -16,8 +17,12 @@ const VIEW_KEY = 'm1ui.view';
 const api = new Api();
 const store = new Store(api);
 const kb = new Keyboard3D($('#kb'), store);
+// Keycap: anteprima grafica locale (nessuna scrittura sulla tastiera).
+const keycaps = new KeycapStore();
+keycaps.on('change', () => kb.setKeycaps?.(keycaps.design, keycaps.images));
+keycaps.load().catch((e) => console.warn('keycaps: caricamento non riuscito', e));
 new Inspector($('#inspector'), store);
-window.m1 = { api, store, kb, P }; // utile per il debug dalla console
+window.m1 = { api, store, kb, P, keycaps }; // utile per il debug dalla console
 
 // ------------------------------------------------------------- notifiche
 export function toast(msg, kind = '', ms = 4200) {
@@ -160,7 +165,7 @@ function renderAccent() {
 store.on('change', () => { renderAccent(); kb.setAccent(getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()); updateLegend(); });
 
 // --------------------------------------------------------------- pannelli
-const ctx = { store, api, kb, t, tn, addStrings, onLangChange, toast, P, layout };
+const ctx = { store, api, kb, t, tn, addStrings, onLangChange, toast, P, layout, keycaps };
 let current = null;
 let currentTab = null;
 

@@ -12,7 +12,7 @@ const DICT = {
       connected: 'Connessa',
       applying: 'Scrittura in corso…',
     },
-    tab: { keys: 'Tasti', macros: 'Macro', performance: 'Prestazioni', lights: 'Luci', profiles: 'Profili', settings: 'Impostazioni', calibration: 'Calibrazione' },
+    tab: { keys: 'Tasti', macros: 'Macro', performance: 'Prestazioni', lights: 'Luci', keycaps: 'Keycap', profiles: 'Profili', settings: 'Impostazioni', calibration: 'Calibrazione' },
     draft: {
       none: 'Nessuna modifica',
       count: '{n} modifiche in bozza',
@@ -30,6 +30,7 @@ const DICT = {
     },
     view: {
       label: 'Vista', led: 'LED', travel: 'Attivazione', mode: 'Modalità', rt: 'Rapid Trigger',
+      modelError: 'Modello 3D non caricato: {err}',
       reset: 'Ripristina vista', ledPreview: 'Anteprima LED simulata',
       hint: 'Clic per selezionare · Ctrl+clic aggiunge/toglie · trascina per selezionare un\'area · doppio clic: stessa modalità · tasto destro: ruota',
     },
@@ -104,7 +105,7 @@ const DICT = {
       connected: 'Connected',
       applying: 'Writing…',
     },
-    tab: { keys: 'Keys', macros: 'Macros', performance: 'Performance', lights: 'Lighting', profiles: 'Profiles', settings: 'Settings', calibration: 'Calibration' },
+    tab: { keys: 'Keys', macros: 'Macros', performance: 'Performance', lights: 'Lighting', keycaps: 'Keycaps', profiles: 'Profiles', settings: 'Settings', calibration: 'Calibration' },
     draft: {
       none: 'No changes',
       count: '{n} pending changes',
@@ -122,6 +123,7 @@ const DICT = {
     },
     view: {
       label: 'View', led: 'LED', travel: 'Actuation', mode: 'Mode', rt: 'Rapid Trigger',
+      modelError: '3D model not loaded: {err}',
       reset: 'Reset view', ledPreview: 'Simulated LED preview',
       hint: 'Click to select · Ctrl+click toggles · drag to box-select · double click: same mode · right drag: rotate',
     },

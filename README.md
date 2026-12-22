@@ -22,6 +22,8 @@ MonsGeek/Akko**. Use it at your own risk (see [Keyboard safety](#keyboard-safety
 | **Performance** — per-key actuation, Rapid Trigger, dead zones, key modes, live depth | **Keys** — remap on the base layer, the Fn layer or DKS/Mod-Tap steps |
 | ![Macros: list, editor and recorder](docs/screenshots/macros.png) | ![Lighting: effects, per-key colors and reactive modes](docs/screenshots/lighting.png) |
 | **Macros** — 50 macros, recorder with timings, assign to keys | **Lighting** — effects, per-key user pictures, music and screen-color modes |
+| ![Keycaps: custom pictures and colors on the 3D model](docs/screenshots/keycaps.png) | ![Keycaps: one picture across the whole board](docs/screenshots/keycaps-board.png) |
+| **Keycaps** — preview custom prints: one picture per key, over a group or over the whole board | **3D model** — built from the real keyboard: case, sculpted rows, knob, light through the gaps |
 | ![Profiles: switch, export, import, copy](docs/screenshots/profiles.png) | ![Calibration: guided travel calibration](docs/screenshots/calibration.png) |
 | **Profiles** — 4 on-board profiles, export/import to a local file, copy | **Calibration** — guided rest/full-press calibration with per-key progress |
 
@@ -143,6 +145,7 @@ feature report on the keyboard's vendor interface.
 | Path | Role |
 |---|---|
 | `ui/` | New configurator: plain ES modules, no build step |
+| `tools/model/` | Blender script that generates the 3D model (`ui/assets/`); only needed to change the model |
 | `crates/m1c-web` | The driver process: UI server, WebSocket API, gRPC-Web services, write filter, device owner, reactive lighting, calibration |
 | `crates/m1c-transport` | HID library: discovery, transports, vendor protocol, checksums, depth stream |
 
