@@ -25,8 +25,10 @@
 use std::fs::OpenOptions;
 use std::io::Write as IoWrite;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Una voce di traffico da registrare.
 pub struct Record {
@@ -511,10 +513,52 @@ pub fn validate_userpic(frame: &[u8]) -> Option<&'static str> {
 ///     `[4]`=layer → 64 B dalla **flash** a `0x08028800 + profilo*0x800 +
 ///     layer*0x200 + pagina*0x40` (profilo 4 = zona del livello Fn; oltre si
 ///     esce dalla flash → hard fault). Solo lettura a blocchi.
+///
+/// Con dei tasti silenziati (controller acceso, vedi `silence.rs`) ogni `0x0A`
+/// dei client è rifiutato: la tabella RAM contiene voci a zero e il firmware,
+/// quando salva un tasto, scrive in flash **tutta** la tabella (0x08007264).
 pub fn validate_keymap(frame: &[u8]) -> Option<&'static str> {
+    validate_keymap_con(frame, keymap_bloccato())
+}
+
+/// Motivo mostrato a chi prova a rimappare mentre il controller usa il keymap.
+pub const MOTIVO_KEYMAP_BLOCCATO: &str =
+    "il controller sta silenziando dei tasti: spegnilo prima di rimappare";
+
+/// Vero mentre la tabella RAM del keymap contiene tasti silenziati.
+static KEYMAP_BLOCCATO: AtomicBool = AtomicBool::new(false);
+/// Ultimo `0x0A` con "salva" inviato: il firmware scrive la flash poco dopo, in
+/// modo asincrono, e fino ad allora la tabella RAM non va toccata.
+static ULTIMO_SALVATAGGIO: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub fn blocca_keymap(si: bool) {
+    KEYMAP_BLOCCATO.store(si, Ordering::SeqCst);
+}
+
+pub fn keymap_bloccato() -> bool {
+    KEYMAP_BLOCCATO.load(Ordering::SeqCst)
+}
+
+pub fn nota_salvataggio_keymap() {
+    *ULTIMO_SALVATAGGIO.lock().unwrap() = Some(Instant::now());
+}
+
+pub fn ultimo_salvataggio_keymap() -> Option<Instant> {
+    *ULTIMO_SALVATAGGIO.lock().unwrap()
+}
+
+/// Vero per un `0x0A` che chiede di salvare (con o senza report id davanti).
+pub fn salva_keymap(frame: &[u8]) -> bool {
+    let body = strip_report_id(frame);
+    body.first() == Some(&0x0A) && body.get(5) == Some(&1)
+}
+
+/// Parte pura di [`validate_keymap`] (i test non toccano lo stato globale).
+fn validate_keymap_con(frame: &[u8], bloccato: bool) -> Option<&'static str> {
     let body = strip_report_id(frame);
     let b = |i: usize| body.get(i).copied().unwrap_or(0);
     match body.first() {
+        Some(0x0A) if bloccato => Some(MOTIVO_KEYMAP_BLOCCATO),
         Some(0x0A) if b(1) > 3 || b(2) > 125 || b(5) > 1 || b(6) > 3 => {
             Some("0x0A: solo tasto singolo (profilo 0..3, indice 0..125, layer 0..3)")
         }
@@ -939,6 +983,14 @@ mod tests {
         }
         // forma con report id
         assert!(matches!(write_verdict(&[0x00, 0x0A, 0, 0xFF, 0, 56, 1, 0]), WriteVerdict::Malformed(_)));
+        // Con dei tasti silenziati ogni 0x0A è rifiutato, le letture no.
+        assert_eq!(validate_keymap_con(&ok, false), None);
+        assert_eq!(validate_keymap_con(&ok, true), Some(MOTIVO_KEYMAP_BLOCCATO));
+        assert_eq!(validate_keymap_con(&[0x00, 0x0A, 0, 3, 0, 0, 0, 0, 0], true), Some(MOTIVO_KEYMAP_BLOCCATO));
+        assert_eq!(validate_keymap_con(&[0x8A, 0, 0xFF, 0, 0], true), None);
+        assert!(salva_keymap(&ok));
+        assert!(!salva_keymap(&[0x00, 0x0A, 0, 3, 0, 0, 0, 0, 0]));
+        assert!(!salva_keymap(&[0x8A, 0, 0xFF, 0, 0, 1]));
         // lettura 0x8A
         assert_eq!(write_verdict(&[0x8A, 3, 0xFF, 7, 3]), WriteVerdict::Allowed);
         assert_eq!(write_verdict(&[0x00, 0x8A, 0, 0xFF, 0, 0]), WriteVerdict::Allowed);

@@ -15,7 +15,6 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,14 +35,18 @@ use tracing::warn;
 
 use m1c_transport::ChecksumType;
 
-use crate::calibration::Calibrazione;
-use crate::owner::{DeviceEntry, DeviceOwner, OwnerEvent};
+use crate::calibration::{Calibrazione, Fase};
+use crate::controller::Controller;
+use crate::owner::{DeviceEntry, DeviceOwner, OwnerEvent, PresaProfondita};
 use crate::reactive::{Modo, Reactive};
 use crate::traffic::{self, TrafficLog};
 
 /// Finestra di coalescenza degli eventi di profondità (ui/API.md: al massimo
 /// ~60 messaggi/s anche con il firmware a 1 kHz).
 const DEPTH_WINDOW: Duration = Duration::from_millis(16);
+
+/// Ritmo massimo degli eventi `controller` (~30 al secondo).
+const CONTROLLER_EVERY: Duration = Duration::from_millis(33);
 
 /// Cartella dei file statici della UI: env `UI_DIR`, default `<repo>/ui`.
 pub fn ui_dir() -> PathBuf {
@@ -56,15 +59,12 @@ pub fn ui_dir() -> PathBuf {
 /// `tokio::spawn`, come gli altri server di `main.rs`).
 pub async fn serve(
     addr: SocketAddr,
-    owner: DeviceOwner,
-    traffic: TrafficLog,
-    reactive: Reactive,
-    calibration: Calibrazione,
+    state: UiState,
     dir: PathBuf,
     ports: Vec<String>,
     allowed: Vec<String>,
 ) -> Result<(), std::io::Error> {
-    let app = router(owner, traffic, reactive, calibration, dir, ports, allowed);
+    let app = router(state, dir, ports, allowed);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await
 }
@@ -73,22 +73,7 @@ pub async fn serve(
 /// permette path fuori dalla cartella e serve `index.html` per `/`). Il
 /// middleware applica gli stessi controlli Host/Origin di `main.rs`: 403,
 /// anche sull'upgrade WebSocket.
-fn router(
-    owner: DeviceOwner,
-    traffic: TrafficLog,
-    reactive: Reactive,
-    calibration: Calibrazione,
-    dir: PathBuf,
-    ports: Vec<String>,
-    allowed: Vec<String>,
-) -> Router {
-    let state = UiState {
-        owner,
-        traffic,
-        reactive,
-        calibration,
-        depth_clients: Arc::new(AtomicUsize::new(0)),
-    };
+fn router(state: UiState, dir: PathBuf, ports: Vec<String>, allowed: Vec<String>) -> Router {
     let security = Arc::new(Security { ports, allowed });
     Router::new()
         .route("/ws", get(ws_upgrade))
@@ -103,26 +88,45 @@ fn router(
         .with_state(state)
 }
 
+/// Ciò che serve a ogni connessione.
 #[derive(Clone)]
-struct UiState {
-    owner: DeviceOwner,
-    traffic: TrafficLog,
+pub struct UiState {
+    pub owner: DeviceOwner,
+    pub traffic: TrafficLog,
     /// Stato delle luci reattive ("musica"/"colore schermo"): vive nel server,
     /// quindi lo streaming continua anche se il browser si chiude.
-    reactive: Reactive,
+    pub reactive: Reactive,
     /// Calibrazione della corsa (sequenza 0x1C/0x1E eseguita dal server).
-    calibration: Calibrazione,
-    /// Client con `depth_stream` attivo: quando l'ultimo si stacca, il backend
-    /// spegne il report di profondità sulla tastiera (`0x1B 0`), che il
-    /// client aveva acceso con un normale `set`.
-    depth_clients: Arc<AtomicUsize>,
+    pub calibration: Calibrazione,
+    /// Controller virtuale: anche lui vive nel server.
+    pub controller: Controller,
 }
 
-/// Il client lascia lo stream di profondità: se era l'ultimo, `0x1B 0`.
-async fn depth_client_left(state: &UiState) {
-    if state.depth_clients.fetch_sub(1, Ordering::SeqCst) == 1 {
-        // 0x1B è in whitelist (SET_VERIFIED); errori ignorati (tastiera staccata).
-        let _ = state.owner.send_report(0x1B, vec![0], ChecksumType::Bit7).await;
+/// Inoltro della profondità a UN client. Finché vive tiene acceso lo stream
+/// sulla tastiera (`PresaProfondita`); quando cade si ferma tutto da solo.
+struct InoltroProfondita {
+    task: JoinHandle<()>,
+    _presa: PresaProfondita,
+}
+
+impl Drop for InoltroProfondita {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Task legati a UNA connessione: finiscono con lei.
+#[derive(Default)]
+struct Inoltri {
+    profondita: Option<InoltroProfondita>,
+    controller: Option<JoinHandle<()>>,
+}
+
+impl Drop for Inoltri {
+    fn drop(&mut self) {
+        if let Some(t) = self.controller.take() {
+            t.abort();
+        }
     }
 }
 
@@ -182,7 +186,7 @@ async fn handle_socket(socket: WebSocket, state: UiState) {
     let snapshot = state.owner.snapshot().await;
     let _ = tx.send(device_event_json(&snapshot));
 
-    let mut depth_task: Option<JoinHandle<()>> = None;
+    let mut inoltri = Inoltri::default();
 
     loop {
         tokio::select! {
@@ -193,7 +197,7 @@ async fn handle_socket(socket: WebSocket, state: UiState) {
                     Some(Ok(_)) => continue, // binari/ping: ignorati
                     Some(Err(_)) => break,
                 };
-                handle_client_text(&text, &state, &tx, &mut depth_task).await;
+                handle_client_text(&text, &state, &tx, &mut inoltri).await;
             }
             ev = events.recv() => {
                 match ev {
@@ -216,10 +220,7 @@ async fn handle_socket(socket: WebSocket, state: UiState) {
         }
     }
 
-    if let Some(t) = depth_task.take() {
-        t.abort();
-        depth_client_left(&state).await;
-    }
+    drop(inoltri);
     writer.abort();
 }
 
@@ -236,6 +237,8 @@ struct ClientMsg {
     mode: Option<String>,
     /// Durata della fase a riposo per `calibration_start` (ms, 1500..=5000).
     rest_ms: Option<u64>,
+    /// Configurazione completa per `controller_set`.
+    config: Option<serde_json::Value>,
 }
 
 /// Risposta con lo stato della calibrazione: `phase` = idle | rest | press.
@@ -307,7 +310,7 @@ async fn handle_client_text(
     text: &str,
     state: &UiState,
     tx: &mpsc::UnboundedSender<String>,
-    depth_task: &mut Option<JoinHandle<()>>,
+    inoltri: &mut Inoltri,
 ) {
     let msg = match parse_client_msg(text) {
         Ok(m) => m,
@@ -374,6 +377,11 @@ async fn handle_client_text(
         Some("calibration_start") => {
             // Le luci reattive inviano a ~30 Hz: si fermano prima di calibrare.
             state.reactive.ferma().await;
+            // Premere tutti i tasti a fondo manderebbe comandi al gioco.
+            if let Err(e) = state.controller.spegni().await {
+                let _ = tx.send(err_json(id, &e));
+                return;
+            }
             let r = state.calibration.avvia(msg.rest_ms.unwrap_or(2000)).await;
             let _ = tx.send(match r {
                 Ok(()) => calibration_json(id, &state.calibration),
@@ -397,21 +405,57 @@ async fn handle_client_text(
             );
         }
         Some("depth_stream") => {
-            let on = msg.on.unwrap_or(false);
-            match (on, depth_task.is_some()) {
-                (true, false) => {
-                    let rx = state.owner.subscribe_depth();
-                    let tx_out = tx.clone();
-                    *depth_task = Some(tokio::spawn(depth_forward(rx, tx_out)));
-                    state.depth_clients.fetch_add(1, Ordering::SeqCst);
+            if !msg.on.unwrap_or(false) {
+                inoltri.profondita = None;
+            } else if inoltri.profondita.is_none() {
+                inoltri.profondita = Some(InoltroProfondita {
+                    task: tokio::spawn(depth_forward(state.owner.subscribe_depth(), tx.clone())),
+                    _presa: state.owner.tieni_profondita(),
+                });
+            }
+            let _ = tx.send(json!({"id": id, "ok": true}).to_string());
+        }
+        Some("controller_get") => {
+            let (config, rev) = state.controller.config();
+            let stato = state.controller.stato();
+            let _ = tx.send(json!({"id": id, "ok": true, "config": config, "rev": rev, "state": stato}).to_string());
+        }
+        Some("controller_set") => {
+            let r = match msg.config {
+                Some(c) => state.controller.imposta(c).await,
+                None => Err("config mancante".into()),
+            };
+            let _ = tx.send(match r {
+                Ok((config, rev)) => json!({"id": id, "ok": true, "config": config, "rev": rev}).to_string(),
+                Err(e) => err_json(id, &e),
+            });
+        }
+        Some(op @ ("controller_power" | "controller_mouse" | "controller_silence")) => {
+            let Some(on) = msg.on else {
+                let _ = tx.send(err_json(id, "manca \"on\""));
+                return;
+            };
+            let c = &state.controller;
+            let r = match op {
+                "controller_power" if on && state.calibration.stato().0 != Fase::Inattiva => {
+                    Err("calibrazione in corso".into())
                 }
-                (false, true) => {
-                    if let Some(t) = depth_task.take() {
-                        t.abort();
-                        depth_client_left(state).await;
-                    }
-                }
-                _ => {}
+                "controller_power" if on => c.accendi().await,
+                "controller_power" => c.spegni().await,
+                "controller_mouse" => c.mouse(on),
+                _ => c.silenziamento(on).await,
+            };
+            let _ = tx.send(match r {
+                Ok(()) => json!({"id": id, "ok": true, "state": c.stato()}).to_string(),
+                Err(e) => err_json(id, &e),
+            });
+        }
+        Some("controller_stream") => {
+            if let Some(t) = inoltri.controller.take() {
+                t.abort();
+            }
+            if msg.on.unwrap_or(false) {
+                inoltri.controller = Some(tokio::spawn(controller_forward(state.controller.clone(), tx.clone())));
             }
             let _ = tx.send(json!({"id": id, "ok": true}).to_string());
         }
@@ -483,6 +527,26 @@ async fn depth_forward(
                     let _ = tx.send(json!({"ev": "depth", "keys": keys}).to_string());
                 }
             }
+        }
+    }
+}
+
+/// Situazione del controller per UNA connessione: subito, poi a ogni cambiamento
+/// ma al massimo ogni ~33 ms.
+async fn controller_forward(controller: Controller, tx: mpsc::UnboundedSender<String>) {
+    let mut ultimo = serde_json::Value::Null;
+    let mut ogni = tokio::time::interval(CONTROLLER_EVERY);
+    ogni.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ogni.tick().await;
+        let mut stato = controller.stato();
+        if stato == ultimo {
+            continue;
+        }
+        ultimo = stato.clone();
+        stato["ev"] = "controller".into();
+        if tx.send(stato.to_string()).is_err() {
+            return;
         }
     }
 }

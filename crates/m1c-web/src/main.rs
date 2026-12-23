@@ -11,11 +11,14 @@
 //! (`owner.rs`), i servizi gRPC parlano solo con lei via mailbox.
 
 mod calibration;
+mod controller;
 mod driver_svc;
 mod hid_svc;
 mod iot_manager_svc;
 mod owner;
 mod reactive;
+mod schermo;
+mod silence;
 mod traffic;
 mod ui_svc;
 
@@ -180,7 +183,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let owner = owner::DeviceOwner::spawn(traffic_log.clone());
 
     // Monitor hidraw grezzo per hid.HidService (enumerazione + hotplug 2 s).
-    let hid_state = hid_svc::HidServiceState::new(traffic_log.clone())
+    let hid_state = hid_svc::HidServiceState::new(traffic_log.clone(), owner.clone())
         .map_err(|e| format!("hidapi init fallita: {e}"))?;
     hid_state.spawn_monitor();
 
@@ -236,6 +239,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     info!("hid.HidService in ascolto su {hid_addr}");
 
+    // Controller virtuale: vive nel driver, quindi va anche col browser chiuso.
+    // Creato sempre: al primo avvio ripristina gli eventuali tasti rimasti
+    // silenziati da un driver chiuso male.
+    let controller = controller::Controller::new(owner.clone());
+
     // ---- Nuova UI (ui/API.md): file statici + WebSocket su 127.0.0.1:8090.
     // La porta si cambia con M1C_UI_PORT; Host/Origin ammessi seguono la porta.
     let ui_port: u16 = std::env::var("M1C_UI_PORT")
@@ -244,20 +252,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(8090);
     let ui_addr: std::net::SocketAddr = format!("127.0.0.1:{ui_port}").parse()?;
     {
-        let owner = owner.clone();
-        let traffic = traffic_log.clone();
-        // Stato delle luci reattive ("musica"/"colore schermo"): vive nel
-        // server e viene condiviso con la UI via UiState.
-        let reactive = reactive::Reactive::new(owner.clone());
-        // Calibrazione della corsa: sequenza 0x1C/0x1E eseguita dal server.
-        let calibration = calibration::Calibrazione::new(owner.clone());
+        // Tutto lo stato vive nel server ed è condiviso con la UI: luci reattive,
+        // calibrazione e controller continuano anche se il browser si chiude.
+        let state = ui_svc::UiState {
+            owner: owner.clone(),
+            traffic: traffic_log.clone(),
+            reactive: reactive::Reactive::new(owner.clone()),
+            calibration: calibration::Calibrazione::new(owner.clone()),
+            controller: controller.clone(),
+        };
         tokio::spawn(async move {
             if let Err(e) = ui_svc::serve(
                 ui_addr,
-                owner,
-                traffic,
-                reactive,
-                calibration,
+                state,
                 ui_svc::ui_dir(),
                 vec![ui_port.to_string()],
                 ui_origins(ui_port),
@@ -271,16 +278,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("nuova UI in ascolto su http://{ui_addr} (WebSocket su ws://{ui_addr}/ws)");
 
     info!("server pronti con gRPC-Web + CORS + UI");
-    Server::builder()
+    let server = Server::builder()
         .accept_http1(true)
         .tcp_nodelay(true)
         .layer(cors())
         .layer(host_guard(driver_ports(), allowed_origins()))
         .add_service(driver_svc)
-        .serve(driver_addr)
-        .await?;
+        .serve(driver_addr);
 
-    Ok(())
+    let esito = tokio::select! {
+        r = server => r.map_err(Into::into),
+        _ = segnale_di_stop() => {
+            info!("arresto richiesto");
+            Ok(())
+        }
+    };
+    // Mai uscire lasciando dei tasti muti.
+    if let Err(e) = controller.spegni().await {
+        warn!("tasti silenziati non ripristinati: {e} (lo farà il prossimo avvio)");
+    }
+    esito
+}
+
+/// `systemctl stop/restart` (SIGTERM) o Ctrl-C.
+async fn segnale_di_stop() {
+    use tokio::signal::unix::{signal, SignalKind};
+    match signal(SignalKind::terminate()) {
+        Ok(mut term) => {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+        }
+        Err(e) => {
+            warn!("SIGTERM non intercettato: {e}");
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
 }
 
 #[cfg(test)]

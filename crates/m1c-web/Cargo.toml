@@ -7,6 +7,7 @@ description = "Driver gRPC-Web per la webapp MonsGeek ufficiale (porte loopback 
 
 [dependencies]
 m1c-transport = { path = "../m1c-transport" }
+m1c-controller = { path = "../m1c-controller" }
 tonic = "0.12"
 tonic-web = "0.12"
 prost = "0.13"
@@ -22,6 +23,8 @@ hidapi = "2.6"
 axum = { version = "0.7", features = ["ws"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Blocco dello schermo (logind), per il controller; già presente via `ashpd`.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 # Luci reattive "musica" e "colore dello schermo" (modulo `reactive`, adattato
 # da monsgeek-akko-linux, GPL-3.0). Dietro feature: `music` (cattura audio da
@@ -38,6 +41,10 @@ pipewire = { version = "0.9", optional = true }
 default = ["music", "screen"]
 music = ["dep:libpulse-binding", "dep:libpulse-simple-binding", "dep:spectrum-analyzer"]
 screen = ["dep:ashpd", "dep:pipewire"]
+
+[dev-dependencies]
+# tempo simulato nei test (`start_paused`)
+tokio = { version = "1", features = ["test-util"] }
 
 [build-dependencies]
 tonic-build = "0.12"

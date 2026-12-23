@@ -59,10 +59,56 @@ risposta.
 {"ev": "depth", "keys": [[14, 67], [15, 0]]}            // [indice tasto, profondità grezza], raggruppati ogni ~16 ms
 ```
 
+- Lo stream di profondità della tastiera (`0x1B`) resta acceso finché serve a
+  qualcuno (una scheda della UI, il controller): lo conta il driver, che lo
+  riaccende anche dopo un ricollegamento. Un `0x1B 0` mandato da un client
+  mentre serve ad altri non ha effetto.
 - Profondità: `depth_raw` u16 dall'evento `VendorEvent::KeyDepth`
   (unità 0.01 mm sul V501). Per ogni tasto si manda solo l'ultimo valore della
   finestra di 16 ms (coalescenza), così il browser riceve al massimo ~60
   messaggi/s anche con il firmware a 1 kHz.
+
+## Controller virtuale
+
+Il motore vive nel driver (`crates/m1c-controller`): resta acceso anche senza
+client. La configurazione sta in `~/.config/monsgeek-m1/controller.toml`; un file
+che non si legge non viene sovrascritto, resta come `controller.toml.bak`.
+
+```jsonc
+{"id": 10, "op": "controller_get"}
+// → {"id": 10, "ok": true, "config": {...}, "rev": 3, "state": {...}}
+
+// Sostituisce tutta la configurazione: il driver la normalizza, la salva, la
+// applica subito e la restituisce. I campi mancanti prendono il valore predefinito.
+{"id": 11, "op": "controller_set", "config": {...}}
+// → {"id": 11, "ok": true, "config": {...}, "rev": 4}
+
+{"id": 12, "op": "controller_power", "on": true}     // crea o toglie il pad virtuale
+{"id": 13, "op": "controller_mouse", "on": true}     // cattura o libera il mouse
+// → {"id": 13, "ok": true, "state": {...}}
+
+// false: rimette a posto i tasti silenziati e sblocca il keymap (per al massimo
+// 20 s); true: li silenzia di nuovo. La UI lo usa attorno a ogni rimappatura.
+{"id": 14, "op": "controller_silence", "on": false}
+
+{"id": 15, "op": "controller_stream", "on": true}    // eventi `controller` a QUESTO client
+{"ev": "controller", "rev": 4, "on": true, "status": "active", "error": null,
+ "stick": [0.71, -0.71], "raw": [1, -1], "right": [0, 0], "lt": 0, "rt": 0,
+ "buttons": ["A"], "dpad": [0, 0], "mouse": "off", "silenced": 4, "rate": 812}
+```
+
+- `config`: `{version, active, profiles: [...]}`; i campi di un profilo sono in
+  `m1c-controller/src/profile.rs`. I tasti sono indici del firmware (`layout.js`).
+- `status`: `off`, `waiting` (acceso, tastiera non pronta), `active`, `error`.
+- `mouse`: `off`, `captured`, `released` (da Esc o perché manca la tastiera), `error`.
+- `rev` cambia a ogni modifica della configurazione: se è più nuova di quella
+  che ha, un client la rilegge.
+- Eventi solo quando qualcosa cambia, al massimo ogni ~33 ms.
+- Con dei tasti silenziati ogni `0x0A` di un client è `blocked`.
+- Il controller si spegne anche tenendo premuto Esc per 2 secondi: arriva un
+  evento con `on: false`.
+- `calibration_start` spegne il controller; `controller_power` è rifiutato
+  durante la calibrazione.
 
 ## Note di sicurezza
 

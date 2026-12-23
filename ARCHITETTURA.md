@@ -109,6 +109,43 @@ servizio disattivato): file statici da `ui/` e un WebSocket JSON `/ws`
 
 La codifica dei comandi sta in `ui/js/protocol.js` (vedi `ui/PROTOCOLLO.md`).
 
+## 3c. m1c-controller — controller virtuale
+
+Porta nel driver il motore di onlydich (stesso autore): la corsa dei tasti
+magnetici diventa lo stick analogico di un controller "Xbox 360" virtuale.
+
+```
+thread che legge la tastiera ──► broadcast degli eventi ─┬─► owner ──► UI (~60/s)
+                                                         ├─► silence.rs (tasti a riposo, ricariche)
+                                                         └─► motore (thread suo) ──► uinput ──► giochi
+                                          mouse catturato ───────┘
+```
+
+- **Eventi diretti**: il motore si iscrive agli eventi del transport
+  (`DeviceOwner::eventi_vendor`), senza passare dalla mailbox dell'owner, che
+  aggiungerebbe fino a 5 ms (20 durante una query). I comandi alla tastiera
+  restano solo dell'owner.
+- **Guidato dagli eventi**: nessun ciclo a tempo quando è tutto fermo; un ritmo
+  di 2 ms solo mentre smoothing o mouse si assestano. Lo smoothing è a costante
+  di tempo, quindi non dipende da quanti eventi arrivano.
+- **Eventi persi**: la tastiera manda solo i cambiamenti; dopo un buco, un
+  ricollegamento o un risveglio si rilegge la corsa di tutti i tasti (`0xE5`
+  sub `0xFE`, ~85 ms). Allo scollegamento il pad torna subito a riposo.
+- **Tasti silenziati** (`m1c-web/src/silence.rs`): i tasti usati dal pad non
+  scrivono finché il controller è acceso, senza bloccare la tastiera. È una
+  scrittura solo in RAM; regole e rischi del firmware sono in testa al modulo.
+- **Vie d'uscita**: Esc tenuto premuto 2 s spegne tutto (letto dal sensore,
+  funziona anche a schermo intero o nella schermata di accesso); a schermo
+  bloccato (`schermo.rs`, logind) i tasti tornano normali, altrimenti una
+  password con W, A, S o D non si potrebbe scrivere.
+- **Mouse** (facoltativo): catturato con `EVIOCGRAB`; lo libera l'Esc fisico,
+  letto dal sensore, e ogni situazione in cui Esc non funzionerebbe.
+- Il pad esiste solo mentre il controller è acceso. SIGTERM lo spegne in ordine.
+- **File**: profili in `~/.config/monsgeek-m1/controller.toml` (se non si legge,
+  alla prima modifica resta accanto come `.bak`); elenco dei tasti zitti in
+  `~/.local/state/monsgeek-m1/silenced.json`, presente solo mentre ce ne sono:
+  un driver chiuso male li ripristina al riavvio, tutti se l'elenco è rovinato.
+
 ## 4. Limiti noti
 
 - **Conflitto hidraw con la GUI only-dich** (nota Q3): GUI e driver si
@@ -124,7 +161,7 @@ La codifica dei comandi sta in `ui/js/protocol.js` (vedi `ui/PROTOCOLLO.md`).
 
 ```bash
 cargo build --workspace
-cargo test --workspace       # 76 test (63 transport + 13 web)
+cargo test --workspace       # 168 test (63 transport + 52 controller + 53 web)
 scripts/start-web.sh         # avvio web driver + webapp + browser
 ```
 

@@ -10,10 +10,12 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use m1c_transport::{ChecksumType, DeviceDiscovery, HidDiscovery, Transport};
+use m1c_transport::{
+    ChecksumType, DeviceDiscovery, HidDiscovery, TimestampedEvent, Transport, VendorEvent,
+};
 use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
 
@@ -32,6 +34,11 @@ const QUERY_DELAY: Duration = Duration::from_millis(20);
 const RETRY_EVERY: Duration = Duration::from_secs(2);
 /// Finestra di correlazione send→read sul percorso driver (come hid_svc).
 const CORR_WINDOW: Duration = Duration::from_millis(800);
+
+/// SET_MAGNETISM_REPORT: accende (`1`) o spegne (`0`) lo stream di profondità.
+pub const CMD_PROFONDITA: u8 = 0x1B;
+/// SET_KEYMATRIX: il byte 4 del payload è il flag "salva in flash".
+const CMD_KEYMAP: u8 = 0x0A;
 
 /// Voce di dispositivo esposta ai servizi gRPC (indipendente dai proto).
 #[derive(Debug, Clone)]
@@ -84,6 +91,25 @@ pub enum OwnerCmd {
         checksum: ChecksumType,
         reply: tokio::sync::oneshot::Sender<Result<Vec<u8>, String>>,
     },
+    /// Una presa in più (`true`) o in meno sullo stream di profondità.
+    Profondita(bool),
+    /// Riaccende lo stream se serve ancora a qualcuno (dopo uno `0x1B 0`
+    /// arrivato per una strada che non passa da qui).
+    RiaffermaProfondita,
+}
+
+/// Presa sullo stream di profondità: finché ne esiste almeno una la tastiera
+/// manda la corsa dei tasti; si rilascia da sola quando viene lasciata cadere.
+/// Così il controller non si ferma quando si chiude l'ultima scheda della UI, e
+/// viceversa. L'owner la riaccende da sé dopo un ricollegamento o un risveglio.
+pub struct PresaProfondita {
+    tx: mpsc::Sender<OwnerCmd>,
+}
+
+impl Drop for PresaProfondita {
+    fn drop(&mut self) {
+        let _ = self.tx.send(OwnerCmd::Profondita(false));
+    }
 }
 
 /// Handle clonabile verso l'owner task.
@@ -96,6 +122,9 @@ pub struct DeviceOwner {
     depth: broadcast::Sender<(u8, u16)>,
     /// Sessione di connessione: cambia a ogni collegamento e scollegamento.
     session: Arc<AtomicU64>,
+    /// Transport aperto in questo momento: serve SOLO per iscriversi ai suoi
+    /// eventi (`eventi_vendor`), i comandi passano sempre dalla mailbox.
+    corrente: Arc<Mutex<Option<Arc<dyn Transport>>>>,
 }
 
 impl DeviceOwner {
@@ -108,11 +137,32 @@ impl DeviceOwner {
         let dp = depth.clone();
         let session = Arc::new(AtomicU64::new(0));
         let ss = session.clone();
+        let corrente = Arc::new(Mutex::new(None));
+        let cc = corrente.clone();
         std::thread::Builder::new()
             .name("m1c-web-owner".into())
-            .spawn(move || run(rx, ev, dp, traffic, ss))
+            .spawn(move || run(rx, ev, dp, traffic, ss, cc))
             .expect("spawn owner thread");
-        Self { tx, events, depth, session }
+        Self { tx, events, depth, session, corrente }
+    }
+
+    /// Tiene acceso lo stream di profondità finché la presa resta in vita.
+    pub fn tieni_profondita(&self) -> PresaProfondita {
+        let _ = self.tx.send(OwnerCmd::Profondita(true));
+        PresaProfondita { tx: self.tx.clone() }
+    }
+
+    /// Vedi [`OwnerCmd::RiaffermaProfondita`].
+    pub fn riafferma_profondita(&self) {
+        let _ = self.tx.send(OwnerCmd::RiaffermaProfondita);
+    }
+
+    /// Eventi vendor direttamente dal thread che legge la tastiera, `None` se
+    /// non è collegata. Per chi ha bisogno di latenza bassa (controller): il
+    /// giro della mailbox aggiunge fino a 5 ms, 20 durante una query. Il canale
+    /// si chiude allo scollegamento: ci si reiscrive al prossimo `Connected`.
+    pub fn eventi_vendor(&self) -> Option<broadcast::Receiver<TimestampedEvent>> {
+        self.corrente.lock().unwrap().as_ref()?.subscribe_events()
     }
 
     /// Sessione di connessione corrente (cambia a ogni collegamento/scollegamento).
@@ -201,7 +251,11 @@ fn run(
     depth: broadcast::Sender<(u8, u16)>,
     traffic: TrafficLog,
     session: Arc<AtomicU64>,
+    corrente: Arc<Mutex<Option<Arc<dyn Transport>>>>,
 ) {
+    // Prese attive sullo stream di profondità (UI, controller): sopravvivono
+    // agli scollegamenti.
+    let mut prese: usize = 0;
     loop {
         // ---- fase di ricerca: nessun transport finché la tastiera non appare
         let (transport, entry) = match discover() {
@@ -221,6 +275,8 @@ fn run(
                     Ok(OwnerCmd::Transact { reply, .. }) => {
                         let _ = reply.send(Err("tastiera non connessa".into()));
                     }
+                    Ok(OwnerCmd::Profondita(su)) => conta_presa(&mut prese, su),
+                    Ok(OwnerCmd::RiaffermaProfondita) => {}
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         info!("tastiera non trovata (riprovo ogni 2 s…)");
                     }
@@ -238,6 +294,9 @@ fn run(
             "tastiera trovata: transport aperto"
         );
         session.fetch_add(1, Ordering::SeqCst);
+        *corrente.lock().unwrap() = Some(transport.clone());
+        // Accensione dello stream non riuscita: si riprova a ogni controllo di salute.
+        let mut da_riaccendere = prese > 0 && !accendi_profondita(&transport, true);
         let _ = events.send(OwnerEvent::Connected(entry.clone()));
 
         // ---- fase connessa: mailbox + polling di salute ogni ~2 s
@@ -267,6 +326,16 @@ fn run(
                             ));
                             continue;
                         }
+                    }
+                    // Un client ha finito con la profondità, ma serve ancora a
+                    // qualcun altro (controller, altra scheda): resta accesa.
+                    if cmd == CMD_PROFONDITA && data.first() == Some(&0) && prese > 0 {
+                        let _ = reply.send(Ok(()));
+                        continue;
+                    }
+                    if let Err(e) = controlla_salvataggio(cmd, &data) {
+                        let _ = reply.send(Err(e));
+                        continue;
                     }
                     let mut frame = Vec::with_capacity(data.len() + 1);
                     frame.push(cmd);
@@ -344,6 +413,10 @@ fn run(
                     let _ = reply.send(res);
                 }
                 Ok(OwnerCmd::Transact { cmd, data, checksum, reply }) => {
+                    if let Err(e) = controlla_salvataggio(cmd, &data) {
+                        let _ = reply.send(Err(e));
+                        continue;
+                    }
                     let mut frame = Vec::with_capacity(data.len() + 1);
                     frame.push(cmd);
                     frame.extend_from_slice(&data);
@@ -399,6 +472,18 @@ fn run(
                         let _ = reply.send(res);
                     }
                 }
+                Ok(OwnerCmd::Profondita(su)) => {
+                    let prima = prese;
+                    conta_presa(&mut prese, su);
+                    if (prima == 0) != (prese == 0) {
+                        da_riaccendere = !accendi_profondita(&transport, prese > 0);
+                    }
+                }
+                Ok(OwnerCmd::RiaffermaProfondita) => {
+                    if prese > 0 {
+                        da_riaccendere = !accendi_profondita(&transport, true);
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
@@ -408,15 +493,21 @@ fn run(
             if let Some(rx_events) = vendor_events.as_mut() {
                 loop {
                     match rx_events.try_recv() {
-                        Ok(ev) => {
-                            if let m1c_transport::VendorEvent::KeyDepth {
-                                key_index,
-                                depth_raw,
-                            } = ev.event
-                            {
+                        Ok(ev) => match ev.event {
+                            VendorEvent::KeyDepth { key_index, depth_raw } => {
                                 let _ = depth.send((key_index, depth_raw));
                             }
-                        }
+                            // Al risveglio il firmware non manda più la corsa.
+                            VendorEvent::Wake if prese > 0 => {
+                                da_riaccendere = !accendi_profondita(&transport, true);
+                            }
+                            // Cavo staccato: controllo di salute subito, senza
+                            // aspettare i 2 s del giro normale.
+                            VendorEvent::ReadError => {
+                                last_health = last_health.checked_sub(HEALTH_EVERY).unwrap_or(last_health);
+                            }
+                            _ => {}
+                        },
                         // Lagged: gli eventi persi si ignorano, si riparte da
                         // quelli successivi.
                         Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
@@ -442,16 +533,48 @@ fn run(
                 if !alive {
                     warn!("tastiera scollegata (hidraw non risponde più)");
                     gone = true;
+                } else if da_riaccendere && prese > 0 {
+                    da_riaccendere = !accendi_profondita(&transport, true);
                 }
             }
         }
 
+        *corrente.lock().unwrap() = None;
         let _ = transport.close();
         session.fetch_add(1, Ordering::SeqCst);
         let _ = events.send(OwnerEvent::Disconnected(entry));
         info!("ripresa della ricerca tra 2 s…");
         std::thread::sleep(RETRY_EVERY);
     }
+}
+
+/// Ultimo controllo sul keymap, nello stesso thread che invia: con dei tasti
+/// silenziati un salvataggio scriverebbe in flash anche quelli (vedi silence.rs).
+fn controlla_salvataggio(cmd: u8, data: &[u8]) -> Result<(), String> {
+    if cmd == CMD_KEYMAP && data.get(4) == Some(&1) {
+        if traffic::keymap_bloccato() {
+            return Err(traffic::MOTIVO_KEYMAP_BLOCCATO.into());
+        }
+        traffic::nota_salvataggio_keymap();
+    }
+    Ok(())
+}
+
+fn conta_presa(prese: &mut usize, su: bool) {
+    *prese = if su { *prese + 1 } else { prese.saturating_sub(1) };
+}
+
+/// `0x1B 1/0`; `false` se l'invio non è riuscito. Se la tastiera è staccata se ne
+/// accorge il controllo di salute, e al ricollegamento lo stream si riaccende.
+fn accendi_profondita(transport: &Arc<dyn Transport>, su: bool) -> bool {
+    let res = transport
+        .send_report(CMD_PROFONDITA, &[u8::from(su)], ChecksumType::Bit7)
+        .and_then(|_| transport.send_flush());
+    match &res {
+        Ok(()) => debug!("stream di profondità {}", if su { "acceso" } else { "spento" }),
+        Err(e) => warn!("stream di profondità non commutato: {e}"),
+    }
+    res.is_ok()
 }
 
 /// Discovery + apertura. Preferenza assoluta per la first-class device del

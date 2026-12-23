@@ -2,9 +2,13 @@
 //
 // - request(msg): invia {op, ...} con un id e risolve con la risposta.
 // - send(cmd): scorciatoia per gli oggetti {op, frame, checksum} di protocol.js.
-// - on('device' | 'depth' | 'open' | 'close', fn): eventi.
+// - on('device' | 'depth' | 'controller' | 'open' | 'close', fn): eventi.
 // Riconnessione automatica con backoff; le richieste in volo alla caduta
 // della connessione vengono rifiutate.
+//
+// Controller (tastiera = controller Xbox): controller_get/set/power/mouse e
+// lo stream 'controller' con lo stato live (stick, trigger, pulsanti). Lo
+// stream, come depth_stream, viene riattivato a ogni riconnessione.
 
 const RECONNECT_MIN = 500;
 const RECONNECT_MAX = 5000;
@@ -20,6 +24,7 @@ export class Api {
     this.ws = null;
     this.open = false;
     this.wantDepth = false;
+    this.wantControllerStream = false;
     this.connect();
   }
 
@@ -43,6 +48,7 @@ export class Api {
       this.backoff = RECONNECT_MIN;
       this.emit('open');
       if (this.wantDepth) this.request({ op: 'depth_stream', on: true }).catch(() => {});
+      if (this.wantControllerStream) this.request({ op: 'controller_stream', on: true }).catch(() => {});
     };
     ws.onclose = () => {
       const wasOpen = this.open;
@@ -131,5 +137,48 @@ export class Api {
   async setDepthStream(on) {
     this.wantDepth = on;
     if (this.open) await this.request({ op: 'depth_stream', on });
+  }
+
+  /** Config + stato del controller Xbox virtuale (tastiera come gamepad). */
+  async controllerGet() {
+    const r = await this.request({ op: 'controller_get' });
+    return { config: r.config, rev: r.rev, state: r.state };
+  }
+
+  /** Scrive la config del controller; il driver restituisce quella normalizzata. */
+  async controllerSet(config) {
+    const r = await this.request({ op: 'controller_set', config });
+    return { config: r.config, rev: r.rev };
+  }
+
+  /** Accende/spegne il controller virtuale. Lo stato live arriva via stream. */
+  async controllerPower(on) {
+    const r = await this.request({ op: 'controller_power', on }, 15000);
+    return r.state ?? r;
+  }
+
+  /** Cattura/libera il mouse (stick destro). */
+  async controllerMouse(on) {
+    const r = await this.request({ op: 'controller_mouse', on });
+    return r.state ?? r;
+  }
+
+  /**
+   * Tasti silenziati: false li rimette a posto e sblocca il keymap (per al
+   * massimo 20 s), true li zittisce di nuovo. Serve attorno a ogni rimappatura:
+   * salvando un tasto il firmware scrive in flash anche quelli silenziati.
+   */
+  async controllerSilence(on) {
+    await this.request({ op: 'controller_silence', on }, 15000);
+  }
+
+  /**
+   * Stream dello stato del controller (eventi 'controller'). Idempotente:
+   * il flag viene ripetuto da onopen a ogni riconnessione, come wantDepth.
+   */
+  async setControllerStream(on) {
+    if (this.wantControllerStream === on) return;
+    this.wantControllerStream = on;
+    if (this.open) await this.request({ op: 'controller_stream', on });
   }
 }

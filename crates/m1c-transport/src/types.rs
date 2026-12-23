@@ -189,6 +189,11 @@ pub enum VendorEvent {
         wheel: i16,
     },
 
+    /// The event interface stopped answering: usually the keyboard was just
+    /// unplugged. Sent once, so that consumers can release whatever they hold
+    /// without waiting for the periodic health check.
+    ReadError,
+
     /// Unknown event type (raw bytes for debugging)
     Unknown(Vec<u8>),
 }

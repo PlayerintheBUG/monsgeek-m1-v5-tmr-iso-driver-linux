@@ -4,6 +4,7 @@
 import { t, addStrings } from './i18n.js';
 import { LIGHT_MODES } from './protocol.js';
 import { MODE_COLORS, RT_COLORS, travelColor } from './keyboard3d.js';
+import { PAD_COLORS } from './pad.js';
 
 addStrings('it', {
   legend: {
@@ -17,6 +18,8 @@ addStrings('it', {
     rt: 'Colore = Rapid Trigger',
     rtOn: 'Attivo (numero = sensibilità in mm)',
     rtOff: 'Spento',
+    pad: 'Colore = controllo assegnato',
+    padKind: { stick: 'Stick', button: 'Pulsanti', trigger: 'Trigger', dpad: 'Croce', mouse: 'Mouse' },
     selected: 'Selezionato', focus: 'Tasto attivo', dirty: 'Modifica non applicata',
   },
 });
@@ -32,6 +35,8 @@ addStrings('en', {
     rt: 'Color = Rapid Trigger',
     rtOn: 'On (number = sensitivity in mm)',
     rtOff: 'Off',
+    pad: 'Color = assigned control',
+    padKind: { stick: 'Stick', button: 'Buttons', trigger: 'Triggers', dpad: 'D-pad', mouse: 'Mouse' },
     selected: 'Selected', focus: 'Active key', dirty: 'Change not applied',
   },
 });
@@ -71,6 +76,11 @@ export function renderLegend(el, view, opts = {}) {
   } else if (view === 'rt') {
     rows.push(h('div', 'lg-title', t('legend.rt')));
     rows.push(swatch(RT_COLORS.on, t('legend.rtOn')), swatch(RT_COLORS.off, t('legend.rtOff')));
+  } else if (view === 'pad') {
+    rows.push(h('div', 'lg-title', t('legend.pad')));
+    for (const kind of ['stick', 'button', 'trigger', 'dpad', 'mouse']) {
+      rows.push(swatch(PAD_COLORS[kind], t(`legend.padKind.${kind}`)));
+    }
   } else {
     rows.push(h('div', 'lg-title', t('legend.led')));
     const led = opts.led;
