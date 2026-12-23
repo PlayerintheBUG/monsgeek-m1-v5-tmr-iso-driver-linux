@@ -20,6 +20,8 @@ MonsGeek/Akko**. Use it at your own risk (see [Keyboard safety](#keyboard-safety
 |---|---|
 | ![Performance: per-key travel, Rapid Trigger and dead zones](docs/screenshots/performance.png) | ![Keys: remap, Fn layer, media, mouse, combos, macros](docs/screenshots/keys.png) |
 | **Performance** — per-key actuation, Rapid Trigger, dead zones, key modes, live depth | **Keys** — remap on the base layer, the Fn layer or DKS/Mod-Tap steps |
+| ![Controller: the keys as a virtual Xbox pad with an analog stick](docs/screenshots/controller.png) | ![Controller: stick dead zone, curve and live plot](docs/screenshots/controller-stick.png) |
+| **Controller** — the magnetic keys as a virtual Xbox pad: click a control, press a key | **Analog stick** — dead zone, max travel, curve and smoothing with a live plot |
 | ![Macros: list, editor and recorder](docs/screenshots/macros.png) | ![Lighting: effects, per-key colors and reactive modes](docs/screenshots/lighting.png) |
 | **Macros** — 50 macros, recorder with timings, assign to keys | **Lighting** — effects, per-key user pictures, music and screen-color modes |
 | ![Keycaps: custom pictures and colors on the 3D model](docs/screenshots/keycaps.png) | ![Keycaps: one picture across the whole board](docs/screenshots/keycaps-board.png) |
@@ -58,6 +60,16 @@ to another profile. No cloud.
 run by the driver in a safe order, with a mandatory backup of the readable
 values first. Details: [`ui/CALIBRAZIONE-E-SWITCH.md`](ui/CALIBRAZIONE-E-SWITCH.md).
 
+**Controller** — the magnetic keys become a virtual **Xbox 360 controller**
+(uinput) with a truly analog left stick: how far you press WASD is how far the
+stick moves. Buttons, analog triggers, d-pad and 4 paddles on any key, dead zone,
+curve and smoothing with a live plot, several profiles. The assigned keys **stop
+typing while the controller is on** (a RAM-only change, nothing is written to
+flash); every other key keeps working. Optionally the mouse drives the right
+stick, and the physical Esc key always releases it. It runs in the driver, so it
+keeps working with the browser closed; **holding Esc for 2 seconds turns it off**
+from any screen, and the keys type normally while the screen is locked.
+
 **Everything else** — draft model with undo/redo (nothing is written until
 *Apply*), polling rate, sleep timer and keyboard options, Italian and English UI,
 automatic reconnection when the keyboard is unplugged and plugged back in.
@@ -70,6 +82,8 @@ automatic reconnection when the keyboard is unplugged and plugged back in.
 - For the reactive lighting modes (on by default, Cargo features `music` and
   `screen`): `libpulse`, `libpipewire-0.3` and `clang`. Build with
   `--no-default-features` to leave them out.
+- For the controller: write access to `/dev/uinput` and, for the mouse, read
+  access to `/dev/input` (usually the `input` group)
 
 ## Install (per user, no root)
 
@@ -107,8 +121,8 @@ feature report on the keyboard's vendor interface.
             ▼                                     ▼
   ── m1c-web: one process, loopback only ────────────────────────────────────
      UI server + WebSocket API                gRPC-Web services
-     reactive lighting · calibration          (3838 HID pass-through opens
-            │                                  its own hidraw handle)
+     reactive lighting · calibration ·        (3838 HID pass-through opens
+     virtual controller ──► uinput             its own hidraw handle)
             ▼                                     │
      write filter: whitelist · range checks · denylist · log
             │                                     │
@@ -134,8 +148,9 @@ feature report on the keyboard's vendor interface.
    key-depth events to the UI.
 4. **Long-running jobs live in the driver**, not in the browser, so they keep
    going when the page is closed: the reactive lighting stream (music
-   spectrum `0x0D`, screen color `0x0E`, ~30 frames/s) and the calibration
-   sequence (`0x1C`/`0x1E`, always in the safe order).
+   spectrum `0x0D`, screen color `0x0E`, ~30 frames/s), the calibration
+   sequence (`0x1C`/`0x1E`, always in the safe order) and the virtual
+   controller, which reads the key-depth events straight from the reader thread.
 5. **Official web app (optional).** The same process answers on the ports the
    official app expects. Port 3814 goes through the device owner, 6015
    is only a handshake; the HID pass-through on 3838 (the app's main path)
@@ -146,7 +161,8 @@ feature report on the keyboard's vendor interface.
 |---|---|
 | `ui/` | New configurator: plain ES modules, no build step |
 | `tools/model/` | Blender script that generates the 3D model (`ui/assets/`); only needed to change the model |
-| `crates/m1c-web` | The driver process: UI server, WebSocket API, gRPC-Web services, write filter, device owner, reactive lighting, calibration |
+| `crates/m1c-web` | The driver process: UI server, WebSocket API, gRPC-Web services, write filter, device owner, reactive lighting, calibration, key muting for the controller |
+| `crates/m1c-controller` | The virtual controller: profiles, stick/trigger math, mouse, engine, uinput pad |
 | `crates/m1c-transport` | HID library: discovery, transports, vendor protocol, checksums, depth stream |
 
 Protocol notes verified on firmware V501 (keymap, Fn layer, macros, lighting,
@@ -177,6 +193,11 @@ check most of its inputs. So every write goes through a filter in the driver:
 - **Calibration** is only run by the driver, in the safe order: a stop without
   its start would make the firmware save zeros. Each command is bound to the
   current USB connection, and unplugging cancels the sequence.
+- **Muted keys** (controller): saving any key makes the firmware write the whole
+  keymap table, muted entries included. So while keys are muted the driver
+  refuses every keymap write; *Apply* restores them first. They are also restored
+  when the driver stops, and at the next start after a crash. If a key ever
+  stays mute, change the brightness with Fn+↑/↓: the keyboard reloads its keymap.
 - **Read-back**: after Apply the UI reads the tables back; anything that does
   not match stays in the draft.
 - **Network**: loopback only, with an Origin allowlist (403 otherwise) and a
@@ -195,13 +216,16 @@ changes the UI port, `M1C_WEB_TRAFFIC_LOG` changes the log path.
 
 - One program at a time on the vendor hidraw interface.
 - Tested only on the M1 V5 TMR ISO with firmware V501.
-- Not yet supported: switch type selection, gamepad mode, firmware updates
-  (deliberately blocked).
+- Not yet supported: switch type selection, firmware updates (deliberately
+  blocked).
+- Anti-cheat software may flag a virtual controller: check the rules of the
+  online games you play.
 
 ## License and credits
 
 **GPL-3.0** — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
 
+`crates/m1c-controller` comes from onlydich, by the same author.
 `crates/m1c-transport` and the reactive lighting module are adapted from
 [monsgeek-akko-linux](https://github.com/echtzeit-solutions/monsgeek-akko-linux)
 (GPL-3.0). The official web app, firmware and flash dumps are **not included**.

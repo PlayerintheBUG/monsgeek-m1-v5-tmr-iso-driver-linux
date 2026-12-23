@@ -213,3 +213,27 @@ test('esporta e reimporta un profilo: nessuna differenza; modifiche importate fi
   assert.throws(() => store.importProfile({ ...exp, deviceId: 999 }), /altra tastiera/);
   assert.throws(() => store.importProfile({ ...exp, keymap: [{ 3: [0, 0, 999, 0] }] }), /non valida/);
 });
+
+test('rimappare con dei tasti silenziati: prima tornano normali, poi si riprende', async () => {
+  for (const guasto of [false, true]) {
+    const { store, sent } = fakeStore();
+    store.api.controllerSilence = async (on) => { sent.push({ silence: on }); };
+    if (guasto) {
+      const send = store.api.send;
+      store.api.send = async (cmd) => { if (cmd.frame[0] === 0x0A) throw new Error('staccata'); return send(cmd); };
+    }
+    store.setKeymapEntry([14], [0, 0, 0x52, 0]);
+    const r = await store.apply();
+    const seq = sent.map((c) => ('silence' in c ? `silence ${c.silence}` : c.frame[0]));
+    assert.equal(!!r.error, guasto);
+    assert.deepEqual(seq, guasto ? ['silence false', 'silence true'] : ['silence false', 0x0A, 'silence true']);
+  }
+});
+
+test('senza rimappature il silenziamento non si tocca', async () => {
+  const { store, sent } = fakeStore();
+  store.api.controllerSilence = async (on) => { sent.push({ silence: on }); };
+  store.setKeyField([14], 'travel', 0.4);
+  await store.apply();
+  assert.ok(sent.every((c) => !('silence' in c)));
+});

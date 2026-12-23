@@ -13,6 +13,7 @@ import { KEYS } from './layout.js';
 import { parseGlb } from './glb.js';
 import { makeCapMaterial, stockColorAt, NO_ART } from './capmaterial.js';
 import { artMatrix } from './keycaps.js';
+import { PAD_COLORS } from './pad.js';
 import { t } from './i18n.js';
 
 const MODEL_URL = new URL('../assets/m1v5.glb', import.meta.url);
@@ -70,6 +71,7 @@ export class Keyboard3D {
     this.wasActuated = new Set();
     this.timer = { last: performance.now(), elapsed: 0 };
     this.keycaps = null; // {design, images} da keycaps.js
+    this.padMap = null; // indice -> {text, kind} per la vista 'pad' (da pad.js)
     this.artTextures = new Map(); // id immagine -> {bitmap, texture}
 
     this.initRenderer();
@@ -392,6 +394,9 @@ export class Keyboard3D {
   resetView() { this.fitCamera(false); this.wake(); }
 
   setOverlay(mode) { this.overlay = mode; this.applyKeycaps(); this.refreshStatic(); }
+
+  /** Mappa indice -> { text, kind } della vista 'pad' (padMap di pad.js). */
+  setPadMap(map) { this.padMap = map; this.refreshStatic(); }
   setLedPreview(on) { this.ledPreview = on; this.onViewChange?.(); this.wake(); }
 
   /** Selezione solo col contorno, senza tingere il tasto (editor dei keycap). */
@@ -507,6 +512,12 @@ export class Keyboard3D {
 
   legendFor(k, index) {
     const s = this.store;
+    if (this.overlay === 'pad') {
+      // Tasto in mappa: testo = controllo(i) assegnato, sub = etichetta del tasto
+      const m = this.padMap?.get(index);
+      if (m) return { text: m.text, sub: k.label, color: PAD_COLORS[m.kind] ?? null };
+      return { text: k.label, sub: '', color: null };
+    }
     if (this.overlay === 'travel') {
       const v = s.keyValue(index, 'travel');
       return v == null ? { text: k.label, sub: '' } : { text: v.toFixed(2), sub: 'mm', color: travelColor(v) };

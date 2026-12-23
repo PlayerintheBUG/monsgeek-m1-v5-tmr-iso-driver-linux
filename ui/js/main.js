@@ -2,6 +2,8 @@
 
 import { Api } from './api.js';
 import { Store } from './store.js';
+import { ControllerStore } from './controller-store.js';
+import { padMap } from './pad.js';
 import { Keyboard3D } from './keyboard3d.js';
 import { KeycapStore } from './keycaps.js';
 import { Inspector } from './inspector.js';
@@ -17,12 +19,16 @@ const VIEW_KEY = 'm1ui.view';
 const api = new Api();
 const store = new Store(api);
 const kb = new Keyboard3D($('#kb'), store);
+// Controller: la tastiera come controller Xbox virtuale (stato nel driver).
+const controller = new ControllerStore(api);
+controller.on('change', () => kb.setPadMap(padMap(controller.profile)));
+kb.setPadMap(padMap(controller.profile));
 // Keycap: anteprima grafica locale (nessuna scrittura sulla tastiera).
 const keycaps = new KeycapStore();
 keycaps.on('change', () => kb.setKeycaps?.(keycaps.design, keycaps.images));
 keycaps.load().catch((e) => console.warn('keycaps: caricamento non riuscito', e));
 new Inspector($('#inspector'), store);
-window.m1 = { api, store, kb, P, keycaps }; // utile per il debug dalla console
+window.m1 = { api, store, kb, P, keycaps, controller }; // utile per il debug dalla console
 
 // ------------------------------------------------------------- notifiche
 export function toast(msg, kind = '', ms = 4200) {
@@ -117,12 +123,13 @@ $('#selAll').onclick = () => store.selectAll();
 $('#selClear').onclick = () => store.clearSelection();
 
 // ------------------------------------------------------------------ vista
-function setView(v) {
+function setView(v, { persist = true } = {}) {
   kb.setOverlay(v);
-  localStorage.setItem(VIEW_KEY, v);
+  if (persist) localStorage.setItem(VIEW_KEY, v);
   for (const b of document.querySelectorAll('#viewSeg button')) b.classList.toggle('active', b.dataset.view === v);
   updateLegend();
 }
+function getView() { return kb.overlay; }
 
 // Legenda dei colori della vista attiva (si aggiorna con vista, luci, lingua).
 function updateLegend() {
@@ -165,7 +172,7 @@ function renderAccent() {
 store.on('change', () => { renderAccent(); kb.setAccent(getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()); updateLegend(); });
 
 // --------------------------------------------------------------- pannelli
-const ctx = { store, api, kb, t, tn, addStrings, onLangChange, toast, P, layout, keycaps };
+const ctx = { store, api, kb, t, tn, addStrings, onLangChange, toast, P, layout, keycaps, controller, setView, getView };
 let current = null;
 let currentTab = null;
 

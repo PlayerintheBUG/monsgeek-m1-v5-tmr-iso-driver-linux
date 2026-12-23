@@ -28,6 +28,7 @@ use tokio::sync::broadcast;
 use tonic::{Request, Response, Status};
 use tracing::{debug, info, warn};
 
+use crate::owner::{DeviceOwner, CMD_PROFONDITA};
 use crate::traffic::{self, TrafficLog};
 
 /// Finestra entro cui un `get_feature_report` è considerato read-back del
@@ -161,10 +162,37 @@ struct Inner {
     last_send: Mutex<Option<LastSend>>,
     /// Rate-limit dei report di input: (path, tipo) → (ultimo log, scarti).
     input_rl: Mutex<HashMap<(String, u16), (Instant, u64)>>,
+    /// Solo per avvisarlo dei comandi mandati da qui, che ha un handle suo.
+    owner: DeviceOwner,
+}
+
+impl Inner {
+    /// I comandi di questo servizio non passano dall'owner, quindi l'ultimo
+    /// controllo sul salvataggio del keymap si ripete qui, subito prima di
+    /// inviare: aprire il dispositivo può richiedere tempo, e intanto il
+    /// controller può aver silenziato dei tasti.
+    fn prima_di_inviare(&self, frame: &[u8]) -> Result<(), Status> {
+        if traffic::salva_keymap(frame) {
+            if traffic::keymap_bloccato() {
+                return Err(Status::failed_precondition(traffic::MOTIVO_KEYMAP_BLOCCATO));
+            }
+            traffic::nota_salvataggio_keymap();
+        }
+        Ok(())
+    }
+
+    /// La webapp ufficiale spegne la profondità quando ha finito: se serve
+    /// ancora al controller o alla nostra UI va riaccesa.
+    fn dopo_l_invio(&self, frame: &[u8]) {
+        let body = if frame.first() == Some(&0) { &frame[1..] } else { frame };
+        if body.first() == Some(&CMD_PROFONDITA) && body.get(1) == Some(&0) {
+            self.owner.riafferma_profondita();
+        }
+    }
 }
 
 impl HidServiceState {
-    pub fn new(traffic: TrafficLog) -> Result<Self, String> {
+    pub fn new(traffic: TrafficLog, owner: DeviceOwner) -> Result<Self, String> {
         let api = hidapi::HidApi::new().map_err(|e| e.to_string())?;
         let (events, _) = broadcast::channel(32);
         Ok(Self {
@@ -177,6 +205,7 @@ impl HidServiceState {
                 traffic,
                 last_send: Mutex::new(None),
                 input_rl: Mutex::new(HashMap::new()),
+                owner,
             }),
         })
     }
@@ -457,11 +486,13 @@ impl HidService for HidServiceState {
             traffic::WriteVerdict::Allowed => {}
         }
         let dev = self.open_by_path(&msg.path).await?;
+        self.inner.prima_di_inviare(&msg.data)?;
         let n = {
             let d = dev.lock().await;
             d.write(&msg.data)
                 .map_err(|e| Status::internal(format!("hid write fallita: {e}")))?
         };
+        self.inner.dopo_l_invio(&msg.data);
         self.inner
             .traffic
             .log("write", &msg.path, &msg.data, Some(format!("{n} byte scritti")));
@@ -625,6 +656,7 @@ impl HidService for HidServiceState {
             Got(Vec<u8>),
             Failed(String),
         }
+        self.inner.prima_di_inviare(&msg.data)?;
         let (sent, echo) = {
             let d = dev.lock().await;
             let sent = d.send_feature_report(&msg.data);
@@ -643,6 +675,7 @@ impl HidService for HidServiceState {
         };
         match sent {
             Ok(()) => {
+                self.inner.dopo_l_invio(&msg.data);
                 *self.inner.last_send.lock().unwrap() = Some(LastSend {
                     path: msg.path.clone(),
                     frame: msg.data.clone(),

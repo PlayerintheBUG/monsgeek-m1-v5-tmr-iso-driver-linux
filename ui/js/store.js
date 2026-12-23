@@ -585,9 +585,17 @@ export class Store {
       if (keyFrames.length) await sleep(SETTLE_AFTER_COMMIT_MS);
       // 2. luci (0x07)
       if (ledFrame) { await this.api.send(ledFrame); written++; }
-      // 3. keymap (0x0A) per singolo tasto e layer, profilo attivo
-      for (const frame of keymapFrames) { await this.api.send(frame); written++; }
-      if (keymapFrames.length) await sleep(SETTLE_AFTER_KEYMAP_MS); // salvataggio in flash, poi 0x8A
+      // 3. keymap (0x0A) per singolo tasto e layer, profilo attivo. Se il
+      //    controller sta silenziando dei tasti, prima tornano normali.
+      if (keymapFrames.length) {
+        await this.controllerSilence(false);
+        try {
+          for (const frame of keymapFrames) { await this.api.send(frame); written++; }
+          await sleep(SETTLE_AFTER_KEYMAP_MS); // salvataggio in flash, poi 0x8A
+        } finally {
+          this.controllerSilence(true); // senza attendere: ci pensa il driver
+        }
+      }
       // 3b. livello Fn (0x10)
       for (const frame of fnFrames) { await this.api.send(frame); written++; }
       if (fnFrames.length) await sleep(SETTLE_AFTER_KEYMAP_MS);
@@ -673,6 +681,15 @@ export class Store {
       this.busy = false;
       this.emit('status');
       this.emit('change');
+    }
+  }
+
+  /** Vedi Api.controllerSilence; con un driver senza controller non fa nulla. */
+  async controllerSilence(on) {
+    try {
+      await this.api.controllerSilence?.(on);
+    } catch (e) {
+      console.warn('silenziamento dei tasti', e); // se serviva, il driver rifiuta la scrittura
     }
   }
 

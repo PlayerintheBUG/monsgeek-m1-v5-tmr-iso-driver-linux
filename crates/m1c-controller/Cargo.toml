@@ -1,0 +1,19 @@
+[package]
+name = "m1c-controller"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Controller Xbox virtuale dai tasti magnetici della MonsGeek M1: profili, mapper, mouse, motore e pad uinput"
+
+[dependencies]
+m1c-transport = { path = "../m1c-transport" }
+evdev = { version = "0.12", features = ["tokio"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+tracing = "0.1"
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+futures = "0.3"
+
+[dev-dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["test-util"] }

@@ -162,6 +162,17 @@ Firmware V501:
   `base + layer*512 + indice*4` e, con "salva", la riscrive in flash (dopo ~400 ms
   `0x8A` restituisce il nuovo valore: giro provato su layer 1, poi ripristinato).
   Il modo a blocchi (`indice` = 0xFF) copia `len` byte a `pagina*56` senza limiti.
+- **Il salvataggio scrive tutta la tabella RAM** (0x08007264: 2 KiB da
+  `0x2000C154` a `0x08028800 + profilo*0x800`), non solo il tasto indicato.
+- Con "salva" = 0 cambia **solo la RAM**, senza notifiche: il driver lo usa per
+  silenziare i tasti del controller (`silence.rs`). La voce vera torna quando la
+  tabella viene ricaricata.
+- La tabella si ricarica dalla flash dopo **ogni** salvataggio della
+  configurazione (0x08012CDC): `0x07`, `0x04`, luminosità da tastiera… Il
+  firmware manda la notifica `0F 01` all'inizio e `0F 00` alla fine, ~31 ms dopo
+  il comando (visto dal vivo il 2026-12-23 con `0x07` e `0x04`).
+- Alla pressione e al rilascio il firmware cerca la voce in quel momento:
+  azzerarla a tasto premuto lascerebbe il tasto incastrato nel sistema.
 - Nessun controllo di range: `traffic::validate_keymap` ammette solo `0x0A` a tasto
   singolo (profilo 0..3, indice 0..125, layer 0..3) e `0x8A` a blocchi (profilo
   0..3, pagina 0..7, layer 0..3).
@@ -256,4 +267,5 @@ fine della flash. Per questo `traffic::validate_userpic` ammette solo `img`
 0..4, la forma a blocchi (`0xFF`), pagine/lunghezze dentro i 384 B e `ultimo`
 solo sulla pagina 6 (stesso controllo sulla lettura `0x8C`).
 
-La modalità gamepad (`0x1D`/`0x9D`) resta [X].
+La modalità gamepad (`0x1D`/`0x9D`) resta [X]: il V501 dichiara di non averla
+(`0xE6` → `resp[3]` = 0). Il controller virtuale è fatto dal driver sul PC.

@@ -188,8 +188,9 @@ pub struct EventSubsystem {
     shutdown: Arc<AtomicBool>,
 }
 
-/// Broadcast channel capacity for vendor events
-const EVENT_CHANNEL_CAPACITY: usize = 256;
+/// Broadcast channel capacity for vendor events. The interface can deliver up
+/// to 8000 reports/s: a subscriber may stay busy ~250 ms without losing any.
+const EVENT_CHANNEL_CAPACITY: usize = 2048;
 
 impl EventSubsystem {
     /// Create a new event subsystem, optionally spawning an event reader thread.
@@ -335,12 +336,14 @@ pub fn run_event_reader_loop<F>(
     debug!("{} event reader thread started", config.name);
     let mut buf = [0u8; 64];
     let start_time = Instant::now();
+    let mut failing = false;
 
     while !shutdown.load(Ordering::Relaxed) {
         // Read with short timeout - wakes immediately on data
         // Timeout only affects how often we check shutdown flag when idle
         match input_device.read_timeout(&mut buf, config.read_timeout_ms) {
             Ok(len) if len > 0 => {
+                failing = false;
                 // Capture timestamp immediately after read
                 let timestamp = start_time.elapsed().as_secs_f64();
                 debug!(
@@ -359,8 +362,14 @@ pub fn run_event_reader_loop<F>(
                 // Timeout, no data - loop continues to check shutdown
             }
             Err(e) => {
-                // Log error but keep trying (device might recover)
-                warn!("{} event reader error: {}", config.name, e);
+                // Log error but keep trying (device might recover); tell the
+                // subscribers once, on the first failure.
+                if !failing {
+                    failing = true;
+                    warn!("{} event reader error: {}", config.name, e);
+                    let timestamp = start_time.elapsed().as_secs_f64();
+                    let _ = tx.send(TimestampedEvent::new(timestamp, VendorEvent::ReadError));
+                }
                 // Brief sleep to avoid spinning on persistent errors
                 std::thread::sleep(Duration::from_millis(config.error_sleep_ms));
             }
