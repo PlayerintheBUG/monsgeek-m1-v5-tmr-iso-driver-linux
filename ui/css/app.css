@@ -312,30 +312,29 @@ button.chip.keycap-thumb-btn { padding: 4px; height: auto; line-height: 0; }
 .panel input.field-edit { background: transparent; border-color: transparent; color: var(--accent); font-family: var(--mono); font-size: 13px; padding: 1px 5px; }
 .panel input.field-edit:hover, .panel input.field-edit:focus { border-color: var(--line-2); background: #0d1014; outline: none; }
 
-/* pad SVG del controller */
-.pad-svg { width: 100%; max-width: 560px; display: block; margin: 0 auto; }
-.pad-body { fill: #20262f; stroke: #3a424f; stroke-width: 1.5; }
-.pad-shape { fill: #2a313c; stroke: #465062; stroke-width: 1.2; }
-.pad-shape.well { fill: #12161c; }
+/* pad del controller: foto, zone che si accendono, etichette; --c = colore del controllo */
+.pad-svg { width: 100%; display: block; background: radial-gradient(closest-side, #2b323d, transparent 92%); }
 .pad-ctl { cursor: pointer; outline: none; }
-.pad-ctl:hover .pad-shape { filter: brightness(1.2); }
-.pad-ctl:focus-visible .pad-shape { stroke: var(--accent); stroke-width: 2; }
-.pad-ctl.dim { opacity: .4; }
-.pad-ctl.picking .pad-shape { stroke: var(--warn); stroke-width: 2; }
-.pad-ctl.kind-stick.on .pad-shape { fill: color-mix(in srgb, #22d3ee 45%, #1d222a); stroke: #22d3ee; }
-.pad-ctl.kind-button.on .pad-shape { fill: color-mix(in srgb, #a78bfa 45%, #1d222a); stroke: #a78bfa; }
-.pad-ctl.kind-trigger.on .pad-shape { fill: color-mix(in srgb, #f59e0b 45%, #1d222a); stroke: #f59e0b; }
-.pad-ctl.kind-dpad.on .pad-shape { fill: color-mix(in srgb, #34d399 45%, #1d222a); stroke: #34d399; }
-.pad-ctl.kind-mouse.on .pad-shape { fill: color-mix(in srgb, #f472b6 45%, #1d222a); stroke: #f472b6; }
-.pad-key { fill: var(--muted); font-size: 15px; font-weight: 650; }
-.pad-key.small { font-size: 10px; }
-.pad-pl { fill: var(--muted); font-size: 14px; }
-.pad-bind { fill: var(--text); font-size: 15px; font-weight: 600; }
-.pad-stickdot { fill: var(--accent); }
-.pad-stickdot.mouse { fill: #f472b6; }
-.pad-ring { fill: none; stroke: var(--accent); stroke-width: 2; opacity: .25; }
-.trig-fill { fill: #f59e0b; opacity: .75; }
-.mouse-lbl { fill: #f472b6; }
+.pad-zone { fill: var(--c); stroke: var(--c); stroke-width: 1.5; opacity: 0; transition: opacity .08s; }
+.pad-ctl:hover .pad-zone, .pad-ctl:focus-visible .pad-zone { opacity: .3; }
+.pad-ctl.on .pad-zone { opacity: .55; }
+.pad-line { fill: none; stroke: #8b96a8; stroke-width: 1; opacity: .45; stroke-linejoin: round; pointer-events: none; }
+.pad-box { fill: #11151b; stroke: #3a4350; }
+.pad-fill { fill: var(--c); opacity: .4; }
+.pad-name { fill: var(--muted); font-size: 12px; }
+.pad-bind { fill: var(--text); font-size: 12.5px; font-weight: 650; }
+.pad-ctl:hover .pad-line, .pad-ctl:focus-visible .pad-line, .pad-ctl.on .pad-line { stroke: var(--c); opacity: 1; }
+.pad-ctl:hover .pad-box, .pad-ctl:focus-visible .pad-box, .pad-ctl.on .pad-box { stroke: var(--c); }
+.pad-ctl.dim .pad-tag { opacity: .45; }
+.pad-ctl.dim .pad-line { opacity: .2; }
+.pad-ctl.picking { --c: var(--warn) !important; }
+.pad-ctl.picking .pad-zone { opacity: .55; }
+.pad-ctl.picking .pad-line { stroke: var(--c); opacity: 1; }
+.pad-ctl.picking .pad-box { stroke: var(--c); stroke-width: 2; }
+/* un clic sullo stick assegna le direzioni: L3 e R3 si scelgono dall'etichetta */
+.pad-ctl.press .pad-zone { pointer-events: none; }
+/* sugli stick si accende solo il bordo: il cappuccio deve restare visibile */
+.kind-stick .pad-zone, .kind-mouse .pad-zone { fill-opacity: .12; stroke-width: 3; }
 
 /* grafici dal vivo degli stick (scope.js); --c = colore dello stick */
 .scope-wrap { display: grid; gap: 6px; justify-items: center; width: 100%; }
@@ -400,7 +399,7 @@ button.primary:disabled { background: #1c222b; color: var(--dim); opacity: 1; bo
 @media (max-width: 1180px) {
   .controller-lead:not(.bad) { visibility: hidden; }
   .controller-page.page-keys { grid-template-columns: minmax(0, 1.6fr) minmax(200px, 1fr); }
-  .controller-page.page-keys > :first-child { grid-row: span 2; align-content: center; }
+  .controller-page.page-keys > :first-child { grid-row: span 2; }
   .page-keys .controller-col { gap: 8px; }
   .field-label small { display: none; }
 }

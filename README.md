@@ -160,7 +160,7 @@ feature report on the keyboard's vendor interface.
 | Path | Role |
 |---|---|
 | `ui/` | New configurator: plain ES modules, no build step |
-| `tools/model/` | Blender script that generates the 3D model (`ui/assets/`); only needed to change the model |
+| `tools/model/` | Blender scripts that generate the 3D keyboard and the controller picture (`ui/assets/`); only needed to change them |
 | `crates/m1c-web` | The driver process: UI server, WebSocket API, gRPC-Web services, write filter, device owner, reactive lighting, calibration, key muting for the controller |
 | `crates/m1c-controller` | The virtual controller: profiles, stick/trigger math, mouse, engine, uinput pad |
 | `crates/m1c-transport` | HID library: discovery, transports, vendor protocol, checksums, depth stream |
